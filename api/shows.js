@@ -3,11 +3,13 @@
 // Parts (POST JSON with "part"):
 //   round  { game, age, era, avoid:[...], real }  -> the game's content (see GAMES below)
 //   judge  { answer, aliases, guess, q }          -> { correct }
+//   swapcat { age, titles, avoid }                -> { category }  (one fresh board category)
 //   pick   { guess, options:[...], q, many }      -> { index } or { indexes:[...] }  (which answers the guess matches)
 //   ask    { age, person, claim, facts, real, to, question, history } -> { reply }
 //   learn  { game, age, subject, answer, context } -> { title, about, impact, facts:[5] }
 // Env: ANTHROPIC_API_KEY (required), CLAUDE_MODEL (writer, default Sonnet), CLAUDE_CHECK_MODEL (quick jobs, default Haiku)
-// Nothing about players is stored.
+// Optional: UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN (or KV_REST_API_URL + KV_REST_API_TOKEN) to remember
+// recently played content site-wide for more variety. Nothing about players is stored.
 
 const MODEL = process.env.CLAUDE_MODEL || "claude-sonnet-5-5";
 const FAST = process.env.CLAUDE_CHECK_MODEL || "claude-haiku-5-5";
@@ -85,8 +87,8 @@ Categories to use: Phrase, Thing, Place, Food & Drink, What Are You Doing?, Arou
   },
   board: {
     max: 5000,
-    ask: (a, b) => `Write ${b.half ? "HALF of " : ""}an "Answer to the Question" board for ${a}: ${b.half ? "3" : "6"} categories with 5 clues each, plus a final clue.${b.half === 2 ? " Use different subjects than science, history and geography for these 3 categories." : b.half === 1 ? " Use science, history and geography (with fun category names) for these 3 categories." : ""}
-The clue is written as a statement ("This planet is known as the Red Planet."); the player responds in the form of a question. Clues go from easy (row 1) to hard (row 5). Mix categories: science, history, geography, words, animals, food, sports, inventions, space, the human body, music and art history, plus one playful category with a fun name.
+    ask: (a, b) => `Write ${b.half ? "HALF of " : ""}an "Answer to the Question" board for ${a}: ${b.half ? "3" : "6"} categories with 5 clues each, plus a final clue.${b.subjects ? " Build the categories (with fun names) around these subjects, one each: " + b.subjects.join(", ") + "." : ""}
+The clue is written as a statement ("This planet is known as the Red Planet."); the player responds in the form of a question. Clues go from easy (row 1) to hard (row 5). Category names should be clever and fun.
 For each clue give the answer as a short noun phrase WITHOUT "What is" (e.g. "Mars"), 1-4 aliases (other accepted forms), and a hint. Every fact must be correct and have exactly one right answer.
 The final clue is a little harder, from a 7th category.`,
     schema: OBJ({
@@ -104,28 +106,28 @@ For each question: the question (short, fun, from science, history, animals, foo
   },
   feud: {
     max: 4200,
-    ask: (a) => `Write a "What Most People Said" round for ${a}. There is NO real survey: give your best estimate of what 100 people would say.
-Write 3 main questions ("Name something people do right after they wake up."). Each has 6 answers sorted from most to least popular, with points that add up to 80-98, and 2-4 aliases each (other ways to say it).
+    ask: (a, b) => `Write a "What Most People Said" round for ${a}. There is NO real survey: give your best estimate of what 100 people would say.
+Write 3 main questions ("Name something people do right after they wake up."). Question 1 has exactly ${b.counts[0]} answers, question 2 has exactly ${b.counts[1]}, question 3 has exactly ${b.counts[2]}. Answers are sorted from most to least popular, with points that add up to 80-98 for each question, and 2-4 aliases each (other ways to say it).
 Then 5 quick-round questions, each with 5 answers sorted by points (add up to 70-95) and aliases.
 Each main question gets a hint. Questions are light, everyday and clean.`,
     schema: OBJ({
       questions: ARR(OBJ({ q: STR, hint: STR, answers: ARR(OBJ({ text: STR, points: { type: "number" }, aliases: ARR(STR) })) })),
       fast: ARR(OBJ({ q: STR, answers: ARR(OBJ({ text: STR, points: { type: "number" }, aliases: ARR(STR) })) }))
     }),
-    check: j => Array.isArray(j.questions) && j.questions.length >= 3 && j.questions.every(q => Array.isArray(q.answers) && q.answers.length >= 5) && Array.isArray(j.fast) && j.fast.length >= 5
+    check: j => Array.isArray(j.questions) && j.questions.length >= 3 && j.questions.every(q => Array.isArray(q.answers) && q.answers.length >= 4) && Array.isArray(j.fast) && j.fast.length >= 5
   },
   truth: {
     max: 3500,
     ask: (a, b) => `Write a "Who's the Real One?" round for ${a}.
-Pick ONE real, well-documented person from history (no longer living, from before 1990) with an unusual true story that ${a} may not know: an inventor, explorer, pilot, scientist, athlete, entrepreneur or record-setter. Not someone mainly famous for crime, war or tragedy.
+Pick ONE real, well-documented person from history (no longer living, from before 1990) with an unusual true story that ${a} may not know. This time pick ${b.spice.who}, ${b.spice.when}, ${b.spice.where}. Not someone mainly famous for crime, war or tragedy.
 Three challengers all claim to be this person. Challenger #${b.real} is the REAL one and only ever says true things. The other two are impostors who answer confidently and believably, but each slips once in a small detail.
-Write: the person's name; their claim, first person, 3-4 sentences ("I, Bessie Coleman, ..."), which is all true; 8 true facts about them; and 4 panel questions asked by two made-up celebrity panelists (Dottie Flash and Professor Pemberton), each to a different challenger number, with that challenger's in-character answer (1-2 sentences). Make at least one panel question go to the real one and at least two to impostors.
+Write: the person's name; their claim, first person, 3-4 sentences ("I, Bessie Coleman, ..."), which is all true; 8 true facts about them; and 6 panel questions from three made-up celebrity panelists, 2 each, in this order: ${b.order.join(", ")}. Each question names a challenger number (1, 2 or 3) and has that challenger's in-character answer (1-2 sentences). Spread them out: every challenger gets asked at least once, and at least two questions go to the real one. Second-round questions can follow up on earlier answers.
 Also a hint: one true fact the real challenger would know that a faker probably wouldn't.`,
     schema: OBJ({
       person: OBJ({ name: STR, claim: STR, facts: ARR(STR), hint: STR }),
       panel: ARR(OBJ({ asker: STR, to: { type: "number" }, q: STR, a: STR }))
     }),
-    check: j => j.person && j.person.name && j.person.claim && Array.isArray(j.person.facts) && j.person.facts.length >= 5 && Array.isArray(j.panel) && j.panel.length >= 3
+    check: j => j.person && j.person.name && j.person.claim && Array.isArray(j.person.facts) && j.person.facts.length >= 5 && Array.isArray(j.panel) && j.panel.length >= 4
   },
   conc: {
     max: 2500,
@@ -170,6 +172,45 @@ Each has 4 short options with exactly one right answer, the right option copied 
   }
 };
 const ERAS = { "today": "today" };
+
+// ---------- variety ----------
+// Every round gets random themes picked by the code, and (when Upstash is connected) the last answers played
+// site-wide are sent as "don't reuse", so people who play a lot keep getting fresh games.
+const SUBJECTS = ["outer space","the ocean","dinosaurs","inventions","the human body","weather","volcanoes and earthquakes","insects","birds","jungle animals","pets","farm life","famous explorers","ancient Egypt","ancient Greece and Rome","the Middle Ages","the American West","the 1950s","the 1960s","the 1970s","the 1980s","the 1990s","world geography","US states","national parks","famous landmarks","rivers and mountains","flags and capitals","food from around the world","desserts","breakfast","fruits and vegetables","cooking","baseball","football","basketball","the Olympics","board games","toys through the decades","cartoons (made-up references only)","classical music","musical instruments","art and famous painters","architecture","words and spelling","idioms and sayings","math and numbers","money and coins","cars","trains","airplanes and flight","boats and ships","computers","video games history","phones through the years","radio and early TV","holidays","the calendar","colors","shapes","clothing and fashion history","school","jobs and careers","fairy tales and fables","mythology","knights and castles","pirates","the moon","planets","stars and constellations","chemistry in the kitchen","electricity","magnets","light and sound","plants and trees","flowers","deserts","the Arctic and Antarctica","islands","bridges and tunnels","skyscrapers","famous firsts","world records","hobbies","camping and the outdoors","the circus","amusement parks","inventors","the post office and mail","libraries and books","newspapers","photography"];
+const TRUTH_WHO = ["an inventor","an explorer","a pilot","a scientist","an athlete","an entrepreneur","a record-setter","a doctor or nurse pioneer","an engineer","a mathematician","a naturalist","an astronomer","a photographer","an architect","a food pioneer","a teacher or education pioneer","a mountain climber","a deep-sea diver","a showman or circus performer","a mapmaker"];
+const TRUTH_WHEN = ["from the 1700s","from the 1800s","from 1900 to 1930","from 1930 to 1960","from 1960 to 1990","from any era before 1990"];
+const TRUTH_WHERE = ["from the United States","from Europe","from Asia","from Africa","from Latin America","from Canada or Australia","from anywhere in the world"];
+const STYLES = {
+  blank: ["school and classroom mix-ups","kitchen disasters","pets misbehaving","vacation trouble","sports bloopers","weird inventions","fairy-tale characters in modern life","office or job chaos"],
+  feud: ["home life","food","school or work","holidays","travel","hobbies","growing up","around town"],
+  squares: ["science","history","animals","geography","sports","food","inventions","words"],
+  ladder: ["mixed subjects","a little history-heavy","a little science-heavy","a little geography-heavy","a little pop-culture and arts heavy"]
+};
+const pickN = (a, n) => { const c = a.slice(), out = []; while (out.length < n && c.length) out.push(c.splice(Math.floor(Math.random() * c.length), 1)[0]); return out; };
+const pickOne = a => a[Math.floor(Math.random() * a.length)];
+const R_URL = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
+const R_TOK = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
+async function redis(cmd) {
+  if (!R_URL || !R_TOK) return null;
+  try {
+    const r = await fetch(R_URL, { method: "POST", headers: { Authorization: `Bearer ${R_TOK}`, "Content-Type": "application/json" }, body: JSON.stringify(cmd) });
+    const j = await r.json(); return j.result ?? null;
+  } catch (e) { return null; }
+}
+function played(game, o) {
+  try {
+    if (game === "blank") return o.statements.map(x => x.text);
+    if (game === "pyramid") return o.categories.flatMap(c => c.words.map(w => w.word)).concat(o.circle.map(c => c.answer));
+    if (game === "password") return o.words.concat(o.lightning || []).map(w => w.word);
+    if (game === "wheel") return o.puzzles.map(p => p.phrase).concat(o.bonus ? [o.bonus.phrase] : []);
+    if (game === "board") return o.categories.map(c => c.title).concat(o.categories.flatMap(c => c.clues.map(k => k.answer)));
+    if (game === "squares" || game === "ladder") return o.questions.map(q => q.q);
+    if (game === "feud") return o.questions.concat(o.fast || []).map(q => q.q);
+    if (game === "truth") return [o.person.name];
+    if (game === "conc") return o.puzzles.map(p => p.answer);
+  } catch (e) {}
+  return [];
+}
 
 // ---------- helpers ----------
 async function anthropic(body) {
@@ -216,8 +257,19 @@ async function round(b) {
   if (!g) throw new Error("bad_game");
   const age = ageOf(b.age);
   const extra = { real: [1, 2, 3].includes(+b.real) ? +b.real : 1 + Math.floor(Math.random() * 3), eraText: ERAS[b.era] || ERAS.today };
-  const avoid = Array.isArray(b.avoid) ? b.avoid.slice(-60).map(s => clip(s, 60)).filter(Boolean) : [];
-  const user = g.ask(AGE[age], extra) + (avoid.length ? `\n\nDon't reuse any of these (already played): ${avoid.join("; ")}.` : "") + `\n\nRandom seed for variety: ${Math.random().toString(36).slice(2, 8)}.`;
+  const rkey = `cgs:recent:${b.game}`;
+  const recent = ((await redis(["LRANGE", rkey, 0, 59])) || []).map(s => clip(s, 60)).filter(Boolean);
+  const mine = Array.isArray(b.avoid) ? b.avoid.slice(-60).map(s => clip(s, 60)).filter(Boolean) : [];
+  const avoid = [...new Set(mine.concat(recent))].slice(-100);
+  const ra = v => Math.min(8, Math.max(4, Math.round(+v) || 6));
+  extra.counts = Array.isArray(b.counts) && b.counts.length === 3 ? b.counts.map(ra) : [8, 6, 4];
+  extra.order = Array.isArray(b.order) && b.order.length ? b.order.map(s => clip(s, 40)) : ["Dottie Flash", "Professor Pemberton", "Rex Rocket", "Dottie Flash", "Professor Pemberton", "Rex Rocket"];
+  extra.spice = { who: pickOne(TRUTH_WHO), when: pickOne(TRUTH_WHEN), where: pickOne(TRUTH_WHERE) };
+  const theme = STYLES[b.game] ? `\n\nFor variety, lean this round toward: ${pickOne(STYLES[b.game])}, and touch on some of these subjects: ${pickN(SUBJECTS, 4).join(", ")}.`
+    : ["pyramid", "password", "wheel", "conc"].includes(b.game) ? `\n\nFor variety, draw from some of these subjects this time: ${pickN(SUBJECTS, 5).join(", ")}.` : "";
+  const fresh = "\nAvoid the most overused trivia and the most obvious picks; surprise the player with something fresh.";
+  const tailOf = () => theme + fresh + (avoid.length ? `\n\nDon't reuse any of these (already played): ${avoid.join("; ")}.` : "") + `\n\nRandom seed for variety: ${Math.random().toString(36).slice(2, 8)}.`;
+  const user = g.ask(AGE[age], extra) + tailOf();
   const tool = { name: "game_round", description: "The round's content.", input_schema: g.schema };
   const t0 = Date.now();
   const write = async (u) => {
@@ -230,14 +282,32 @@ async function round(b) {
   };
   let out;
   if (b.game === "board") {
-    const tail = (avoid.length ? `\n\nDon't reuse any of these (already played): ${avoid.join("; ")}.` : "") + `\n\nRandom seed: ${Math.random().toString(36).slice(2, 8)}.`;
-    const [h1, h2] = await Promise.all([1, 2].map(h => write(g.ask(AGE[age], Object.assign({}, extra, { half: h })) + tail)));
+    const subs = pickN(SUBJECTS, 6);
+    const tail = fresh + (avoid.length ? `\n\nDon't reuse any of these (already played): ${avoid.join("; ")}.` : "") + `\n\nRandom seed: ${Math.random().toString(36).slice(2, 8)}.`;
+    const [h1, h2] = await Promise.all([1, 2].map(h => write(g.ask(AGE[age], Object.assign({}, extra, { half: h, subjects: subs.slice((h - 1) * 3, h * 3) })) + tail)));
     out = { categories: h1.categories.slice(0, 3).concat(h2.categories.slice(0, 3)), final: h2.final || h1.final };
   } else out = await write(user);
   if (b.game === "truth") out.real = extra.real;
+  const sig = played(b.game, out).map(s => clip(s, 60)).filter(Boolean);
+  if (sig.length) { await redis(["LPUSH", rkey, ...sig]); await redis(["LTRIM", rkey, 0, 59]); }
   if (b.game === "wheel") { out.puzzles.forEach(p => p.phrase = p.phrase.toUpperCase().trim()); out.bonus.phrase = out.bonus.phrase.toUpperCase().trim(); }
   if (b.game === "password") out.words.concat(out.lightning).forEach(w => w.clues = w.clues.map(c => String(c).trim().split(/[\s-]+/)[0]));
   return out;
+}
+
+async function swapcat(b) {
+  const age = ageOf(b.age);
+  const g = GAMES.board;
+  const avoid = (Array.isArray(b.avoid) ? b.avoid : []).slice(-60).map(s => clip(s, 60)).filter(Boolean);
+  const schema = OBJ({ category: OBJ({ title: STR, clues: ARR(OBJ({ clue: STR, answer: STR, aliases: ARR(STR), hint: STR })) }) });
+  const tool = { name: "new_category", description: "One new board category.", input_schema: schema };
+  const out = await tryTwice(m => callTool(systemFor(age), tool,
+    `Write ONE new category for an "Answer to the Question" board for ${AGE[age]}, built around this subject: ${pickOne(SUBJECTS)}. Give it a clever, fun title.
+5 clues, easy (row 1) to hard (row 5). The clue is a statement; the player responds with a question. For each clue give the answer as a short noun phrase WITHOUT "What is", 1-4 aliases and a hint. Every fact must be correct with exactly one right answer.
+The other categories on the board are: ${(Array.isArray(b.titles) ? b.titles : []).map(s => clip(s, 60)).join("; ") || "-"}. Make this one clearly different.` +
+    (avoid.length ? `\nDon't reuse any of these: ${avoid.join("; ")}.` : "") + `\nRandom seed: ${Math.random().toString(36).slice(2, 8)}.`,
+    2000, j => j.category && j.category.title && Array.isArray(j.category.clues) && j.category.clues.length >= 5 && j.category.clues.every(k => k.clue && k.answer), m), MODEL, FAST);
+  return { category: { title: out.category.title, clues: out.category.clues.slice(0, 5) } };
 }
 
 async function judge(b) {
@@ -305,6 +375,7 @@ module.exports = async (req, res) => {
   try {
     if (body.part === "round") return res.json(await round(body));
     if (body.part === "judge") return res.json(await judge(body));
+    if (body.part === "swapcat") return res.json(await swapcat(body));
     if (body.part === "pick") return res.json(await pick(body));
     if (body.part === "ask") return res.json(await ask(body));
     if (body.part === "learn") return res.json(await learn(body));
