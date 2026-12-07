@@ -730,7 +730,7 @@ async function post(path, body, ms) {
   try {
     const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: ctl.signal });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) { const e = new Error(j.message || "error " + r.status); e.status = r.status; e.lw = !!j.lwgate; throw e; }
+    if (!r.ok) { const e = new Error(j.message || "error " + r.status); e.status = r.status; e.lw = !!j.lwgate; e.detail = j.detail || (r.status === 504 ? "took too long (timeout)" : "status " + r.status); throw e; }
     return j;
   } finally { clearTimeout(tm); }
 }
@@ -984,8 +984,8 @@ function standby(msg) {
   const cols = ["#c0c0c0", "#c0c000", "#00c0c0", "#00c000", "#c000c0", "#c00000", "#0000c0"];
   paint(`<div class="standby"><div class="bars">${cols.map(c => `<i style="background:${c}"></i>`).join("")}</div><div class="card">PLEASE STAND BY<small>${esc(msg || "We're setting up the studio… ⏳")}</small></div></div>`);
 }
-function errorScreen(text, retry) {
-  paint(`<div class="panel" style="text-align:center;margin-top:20px"><div class="big">📡 Technical Difficulties</div><p>${esc(text)}</p><div class="row"><button class="go" id="retryBtn" type="button">↺ Try Again</button><button class="go ghost" id="errHome" type="button">⌂ Channel Guide</button></div></div>`);
+function errorScreen(text, retry, detail) {
+  paint(`<div class="panel" style="text-align:center;margin-top:20px"><div class="big">📡 Technical Difficulties</div><p>${esc(text)}</p>${detail ? `<p class="note">Reason: ${esc(detail)}</p>` : ""}<div class="row"><button class="go" id="retryBtn" type="button">↺ Try Again</button><button class="go ghost" id="errHome" type="button">⌂ Channel Guide</button></div></div>`);
   $("retryBtn").onclick = retry; $("errHome").onclick = () => tune(0);
 }
 async function loadRound(t, game, extra) {
@@ -998,7 +998,7 @@ async function loadRound(t, game, extra) {
   } catch (e) {
     if (e === STOP) throw e;
     if (e.status === 402) { paint(""); throw STOP; }
-    errorScreen(e.message && !/abort/i.test(e.message) ? e.message : "The signal dropped. Let's try that again.", () => startGame(S.ch));
+    errorScreen(e.message && !/abort/i.test(e.message) ? e.message : "The signal dropped. Let's try that again.", () => startGame(S.ch, S.era), e.detail || (/abort/i.test(e.message || "") ? "no answer after 2 minutes" : ""));
     throw STOP;
   }
 }
