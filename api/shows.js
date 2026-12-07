@@ -78,11 +78,14 @@ Categories to use: Phrase, Thing, Place, Food & Drink, What Are You Doing?, Arou
       puzzles: ARR(OBJ({ category: STR, phrase: STR, hint: STR })),
       bonus: OBJ({ category: STR, phrase: STR, hint: STR })
     }),
-    check: j => Array.isArray(j.puzzles) && j.puzzles.length >= 3 && j.puzzles.every(p => /^[A-Za-z '&-]{6,40}$/.test(p.phrase || "")) && j.bonus && /^[A-Za-z '&-]{4,30}$/.test(j.bonus.phrase || "")
+    check: j => {
+      const fix = p => { if (p && p.phrase) p.phrase = String(p.phrase).toUpperCase().replace(/[^A-Z '&-]/g, "").replace(/\s+/g, " ").trim(); return p && p.phrase && p.phrase.replace(/[^A-Z]/g, "").length >= 4 && p.phrase.length <= 44; };
+      return Array.isArray(j.puzzles) && j.puzzles.filter(fix).length >= 3 && j.bonus && fix(j.bonus) && (j.puzzles = j.puzzles.filter(p => p.phrase && p.phrase.replace(/[^A-Z]/g, "").length >= 4)).length >= 3;
+    }
   },
   board: {
-    max: 9000,
-    ask: (a) => `Write an "Answer to the Question" board for ${a}: 6 categories with 5 clues each, plus a final clue.
+    max: 5000,
+    ask: (a, b) => `Write ${b.half ? "HALF of " : ""}an "Answer to the Question" board for ${a}: ${b.half ? "3" : "6"} categories with 5 clues each, plus a final clue.${b.half === 2 ? " Use different subjects than science, history and geography for these 3 categories." : b.half === 1 ? " Use science, history and geography (with fun category names) for these 3 categories." : ""}
 The clue is written as a statement ("This planet is known as the Red Planet."); the player responds in the form of a question. Clues go from easy (row 1) to hard (row 5). Mix categories: science, history, geography, words, animals, food, sports, inventions, space, the human body, music and art history, plus one playful category with a fun name.
 For each clue give the answer as a short noun phrase WITHOUT "What is" (e.g. "Mars"), 1-4 aliases (other accepted forms), and a hint. Every fact must be correct and have exactly one right answer.
 The final clue is a little harder, from a 7th category.`,
@@ -90,7 +93,7 @@ The final clue is a little harder, from a 7th category.`,
       categories: ARR(OBJ({ title: STR, clues: ARR(OBJ({ clue: STR, answer: STR, aliases: ARR(STR), hint: STR })) })),
       final: OBJ({ category: STR, clue: STR, answer: STR, aliases: ARR(STR), hint: STR })
     }),
-    check: j => Array.isArray(j.categories) && j.categories.length >= 6 && j.categories.every(c => c.title && Array.isArray(c.clues) && c.clues.length >= 5 && c.clues.every(k => k.clue && k.answer)) && j.final && j.final.clue && j.final.answer
+    check: j => Array.isArray(j.categories) && j.categories.length >= 3 && j.categories.every(c => c.title && Array.isArray(c.clues) && c.clues.length >= 5 && c.clues.every(k => k.clue && k.answer)) && j.final && j.final.clue && j.final.answer
   },
   squares: {
     max: 4200,
@@ -138,10 +141,24 @@ Prices are approximate but must be realistic for that era.`,
   },
   ladder: {
     max: 4500,
-    ask: (a) => `Write a "Money Ladder" game for ${a}: 15 multiple-choice questions that climb from very easy (question 1) to very hard (question 15).
+    ask: (a) => `Write a "Money Ladder" game for ${a}: 16 multiple-choice questions that climb from very easy (question 1) to very hard (question 16).
 Each has 4 short options with exactly one right answer, the right option copied exactly into "correct", a hint (a nudge), and a one-sentence "why". Mix subjects: science, history, geography, words, animals, food, sports, inventions, space, art and music history, everyday life. Wrong options are believable. Facts must be correct.`,
     schema: OBJ({ questions: ARR(OBJ({ q: STR, options: ARR(STR), correct: STR, hint: STR, why: STR })) }),
-    check: j => Array.isArray(j.questions) && j.questions.length >= 15 && j.questions.every(q => Array.isArray(q.options) && q.options.length === 4 && q.options.includes(q.correct))
+    check: j => {
+      if (!Array.isArray(j.questions)) return false;
+      j.questions = j.questions.filter(q => {
+        if (!q || !Array.isArray(q.options) || q.options.length < 4) return false;
+        q.options = q.options.slice(0, 4).map(String);
+        if (!q.options.includes(q.correct)) {
+          const c = String(q.correct || "").trim().toLowerCase().replace(/^[a-d][:.)]\s*/, "");
+          const hit = q.options.find(o => o.trim().toLowerCase() === c) || q.options.find(o => o.toLowerCase().includes(c) && c.length > 2);
+          if (!hit) return false;
+          q.correct = hit;
+        }
+        return true;
+      });
+      return j.questions.length >= 15;
+    }
   }
 };
 const ERAS = { "1975": "1975", "1990": "1990", "today": "today (current prices)" };
@@ -194,7 +211,21 @@ async function round(b) {
   const avoid = Array.isArray(b.avoid) ? b.avoid.slice(-60).map(s => clip(s, 60)).filter(Boolean) : [];
   const user = g.ask(AGE[age], extra) + (avoid.length ? `\n\nDon't reuse any of these (already played): ${avoid.join("; ")}.` : "") + `\n\nRandom seed for variety: ${Math.random().toString(36).slice(2, 8)}.`;
   const tool = { name: "game_round", description: "The round's content.", input_schema: g.schema };
-  const out = await tryTwice(m => callTool(systemFor(age), tool, user, g.max, g.check, m));
+  const t0 = Date.now();
+  const write = async (u) => {
+    try { return await callTool(systemFor(age), tool, u, g.max, g.check, MODEL); }
+    catch (e) {
+      console.error("first try failed:", e.message);
+      if (Date.now() - t0 > 24000) throw e;            // not enough time left for a second try
+      return await callTool(systemFor(age), tool, u, g.max, g.check, FAST);
+    }
+  };
+  let out;
+  if (b.game === "board") {
+    const tail = (avoid.length ? `\n\nDon't reuse any of these (already played): ${avoid.join("; ")}.` : "") + `\n\nRandom seed: ${Math.random().toString(36).slice(2, 8)}.`;
+    const [h1, h2] = await Promise.all([1, 2].map(h => write(g.ask(AGE[age], Object.assign({}, extra, { half: h })) + tail)));
+    out = { categories: h1.categories.slice(0, 3).concat(h2.categories.slice(0, 3)), final: h2.final || h1.final };
+  } else out = await write(user);
   if (b.game === "truth") out.real = extra.real;
   if (b.game === "wheel") { out.puzzles.forEach(p => p.phrase = p.phrase.toUpperCase().trim()); out.bonus.phrase = out.bonus.phrase.toUpperCase().trim(); }
   if (b.game === "password") out.words.concat(out.lightning).forEach(w => w.clues = w.clues.map(c => String(c).trim().split(/[\s-]+/)[0]));
@@ -272,7 +303,7 @@ module.exports = async (req, res) => {
     return res.status(400).json({ error: "unknown_part" });
   } catch (e) {
     console.error(e);
-    return res.status(502).json({ error: "failed", message: "We're having technical difficulties. Please try again." });
+    return res.status(502).json({ error: "failed", message: "We're having technical difficulties. Please try again.", detail: String(e && e.message || e).slice(0, 180) });
   }
 };
 
