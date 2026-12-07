@@ -583,6 +583,20 @@ canvas.wheel{display:block;margin:0 auto;max-width:100%}
   .jb .h{min-height:46px;font-size:8px;padding:3px 1px}
   .say .tx{font-size:16px}
 }
+/* Match & Reveal */
+.cboard{position:relative;border-radius:14px;overflow:hidden;background:#fff6dc;border:4px solid #c8902a;aspect-ratio:5/3;min-height:240px}
+.rebus{position:absolute;inset:0;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:2px 10px;padding:14px;color:#3a2200}
+.rpic{font-size:clamp(48px,13vw,150px);line-height:1}
+.rlt{font-family:"Righteous",cursive;font-size:clamp(34px,9vw,104px);color:#b3261e;letter-spacing:2px}
+.rop{font-family:"Righteous",cursive;font-size:clamp(30px,7vw,80px);color:#3a2200}
+.ctiles{position:absolute;inset:0;display:grid;grid-template-columns:repeat(5,1fr);grid-template-rows:repeat(4,1fr);gap:3px;padding:3px}
+.ct{border:0;border-radius:6px;background:linear-gradient(170deg,#3d5bd9,#1d2f8f);color:#ffd166;font-family:"Righteous",cursive;font-size:clamp(16px,3.4vw,30px);display:flex;align-items:center;justify-content:center;flex-direction:column;line-height:1.05;padding:2px;box-shadow:inset 0 0 0 2px rgba(255,255,255,.25)}
+.ct.up{background:#fffaf0;color:#1d2f8f;font-size:clamp(16px,3vw,28px)}
+.ct.up small{font-family:"Nunito",sans-serif;font-size:clamp(8px,1.4vw,12px);font-weight:800}
+.ct.up b{font-size:clamp(9px,1.6vw,14px)}
+.ct.off{background:transparent;box-shadow:none;pointer-events:none}
+.racks{display:flex;flex-direction:column;gap:4px;font-size:14px;background:rgba(0,0,0,.3);border-radius:12px;padding:8px 12px}
+.racks span{font-size:20px;margin-right:2px}
 
 </style>
 </head>
@@ -651,7 +665,10 @@ const money = n => "$" + Math.round(n).toLocaleString("en-US");
 const price = n => n < 20 ? "$" + Number(n).toFixed(2) : "$" + Math.round(n).toLocaleString("en-US");
 const STOP = { stop: true };
 
-const S = { age: "adult", voice: true, sound: true, mic: true, ch: 0, tok: 0, paused: false, pend: [], timers: [], avoid: {}, game: null };
+const S = { age: "adult", voice: true, sound: true, mic: true, ch: 0, tok: 0, paused: false, pend: [], timers: [], avoid: {}, game: null, mode: "comp", clock: true, quick: false };
+const practice = () => S.mode === "practice";
+const hintCost = () => S.mode === "comp"; // hints are free in Practice, cost points in Competition
+const CLOCK_GAMES = ["pyramid", "password", "wheel", "board", "feud"];
 
 // ---------- the 10 channels ----------
 const G = [
@@ -671,8 +688,8 @@ const G = [
     rules: "We asked, well, we estimated, what 100 people would say. Guess the answers on the board. Three strikes and the other family can steal. Win the game and play the Quick Round for the big prize!" },
   { id: "truth", ch: 9, name: "Who's the Real One?", emoji: "🕵️", color: "#06d6a0", tag: "Three people, one true story. Spot the real one!",
     rules: "Three challengers all claim to be the same real person from history. Only one is telling the truth. Listen to the panel, ask your own questions, then vote for the real one!" },
-  { id: "price", ch: 10, name: "Closest Without Going Over", emoji: "🏷️", color: "#ffd166", tag: "Guess the prices. Then vs. now!",
-    rules: "Bid on prizes. The closest bid without going over wins! Win your bid and you play a pricing game. Then spin the big wheel and bid on the Final Showcase. Pick an era first, and prices match that year." },
+  { id: "conc", ch: 10, name: "Match & Reveal", emoji: "🧩", color: "#ffd166", tag: "Match the prizes, reveal the picture puzzle",
+    rules: "Behind these 20 numbers are matching prizes. Pick two numbers. Make a match and you win the prize, and part of the hidden picture puzzle is revealed. Watch for Take, which steals a prize, Forfeit, which gives one up, and Wild Cards, which match anything. Solve the picture puzzle to keep your prizes!" },
   { id: "ladder", ch: 11, name: "The Money Ladder", emoji: "💰", color: "#b388ff", tag: "15 questions to a pretend million",
     rules: "Fifteen questions climb the money ladder to one million pretend dollars. Reach $1,000 and $32,000 and that money is safe. You have three lifelines: 50:50, Ask the Audience, and Phone a Friend. You can walk away any time." }
 ];
@@ -709,6 +726,7 @@ function waitFor(t, setup) {
 function run(fn) { return Promise.resolve().then(fn).catch(e => { if (e !== STOP) { console.error(e); } }); }
 // countdown that respects Pause
 function timer(t, secs, el, onEnd) {
+  if (!S.clock) { if (el) { el.textContent = "⏱️ Off"; el.classList.remove("low"); } return { stop() {}, left: () => 999, add() {} }; }
   let left = secs * 10, stopped = false;
   const paint = () => { if (el) { el.textContent = Math.ceil(left / 10); el.classList.toggle("low", left <= 50); } };
   paint();
@@ -824,6 +842,13 @@ function browserSay(text, who) {
 async function say(who, text, t, opt) {
   opt = opt || {};
   who = who || HOST;
+  if ((who.rival || S.quick) && S.mode === "comp") { // Competition: rival turns are a quick one-line summary
+    $("sayAv").textContent = who.emoji;
+    $("sayNm").textContent = who.host ? "RIVAL RECAP" : String(who.name).toUpperCase();
+    $("sayTx").innerHTML = "⚡ " + esc(cleanSpeech(text));
+    if (opt.nowait) return;
+    await wait(650, t); return;
+  }
   $("sayAv").textContent = who.emoji;
   $("sayNm").textContent = who.host ? HOST.name : String(who.name).toUpperCase();
   $("sayTx").innerHTML = String(text).replace(/&(?!(amp|lt|gt|quot|#39);)/g, "&amp;").replace(/<(?!\/?b>)/g, "&lt;");
@@ -1042,13 +1067,22 @@ function intro(t, ch) {
   S.game = g.id;
   setColor(g.color);
   const era = g.id === "price" ? `<div class="row" style="margin:6px 0"><span class="chip">Pick an era:</span><span class="seg" id="eraSeg"><button type="button" data-v="1975">1975</button><button type="button" data-v="1990">1990</button><button type="button" data-v="today" class="on">Today</button></span></div><div class="note">Prices are approximate for that era.</div>` : "";
+  const clockRow = CLOCK_GAMES.includes(g.id) ? `<div class="row" style="margin:4px 0"><span class="chip">⏱️ Clock:</span><span class="seg" id="clockSeg"><button type="button" data-v="1" class="${S.clock ? "on" : ""}">On</button><button type="button" data-v="0" class="${S.clock ? "" : "on"}">Off</button></span></div><div class="note" id="clockNote"></div>` : "";
   paint(`<div style="text-align:center;font-size:64px;margin-top:6px">${g.emoji}</div><div class="title">${esc(g.name)}</div><div class="sub">${esc(g.tag)}</div>
-  <div class="panel"><p style="margin:0;font-size:17px;line-height:1.5">${esc(g.rules)}</p></div>${era}
+  <div class="panel"><p style="margin:0;font-size:17px;line-height:1.5">${esc(g.rules)}</p></div>
+  <div class="row" style="margin:4px 0"><span class="seg" id="modeSeg"><button type="button" data-v="practice" class="${practice() ? "on" : ""}">🎓 Practice</button><button type="button" data-v="comp" class="${practice() ? "" : "on"}">🏆 Competition</button></span></div><div class="note" id="modeNote"></div>${clockRow}${era}
   <div class="row" style="margin-top:6px"><span class="chip">${S.age === "teen" ? "Ages 10–17" : "Adults"}</span>${g.id === "feud" ? '<span class="chip">Our best guess at what 100 people would say</span>' : ""}</div>
   <div class="row"><button class="go" id="startBtn" type="button">▶ Start the Show</button></div>`);
+  const notes = () => {
+    $("modeNote").textContent = practice() ? "Practice: just you, no rivals. Every turn is yours and hints are free. Great for learning the game." : "Competition: you vs. the AI contestants. Their turns are a quick one-line recap, hints cost points, and a winner is crowned.";
+    if ($("clockNote")) $("clockNote").textContent = S.clock ? "Clock On: beat the timer, just like the real show." : "Clock Off: no timer. Take your time to think, read and learn.";
+  };
+  notes();
+  $("modeSeg").querySelectorAll("button").forEach(b => b.onclick = () => { $("modeSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); S.mode = b.dataset.v; notes(); });
+  if ($("clockSeg")) $("clockSeg").querySelectorAll("button").forEach(b => b.onclick = () => { $("clockSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); S.clock = b.dataset.v === "1"; notes(); });
   if ($("eraSeg")) $("eraSeg").querySelectorAll("button").forEach(b => b.onclick = () => { $("eraSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); });
   $("startBtn").onclick = () => startGame(ch, $("eraSeg") ? $("eraSeg").querySelector(".on").dataset.v : null);
-  run(() => say(HOST, `Welcome to ${g.name}! ${g.rules}`, t));
+  run(() => say(HOST, `Welcome to ${g.name}! ${g.rules} Pick Practice or Competition, then press Start.`, t));
 }
 function startGame(ch, era) {
   const t = newTok();
@@ -1177,7 +1211,7 @@ PLAY.pyramid = async (t, gi) => {
         else { fx.buzz(); k++; }
       }
       results.push({ word, got, hinted });
-      if (got) me.score += hinted ? 0.5 : 1;
+      if (got) me.score += hinted && hintCost() ? 0.5 : 1;
       $("got").innerHTML = results.map(r => `<span class="chip" style="background:${r.got ? "#21a35a" : "rgba(255,255,255,.12)"}">${esc(r.word.word)}</span>`).join("");
       if (got) $("clue").innerHTML = `<span class="ok">✔ ${esc(word.word)}</span>`;
       else $("clue").innerHTML = `<span class="bad">${esc(word.word)}</span>`;
@@ -1227,14 +1261,16 @@ PLAY.pyramid = async (t, gi) => {
 // ===================== CH 4 · One Word Clue =====================
 PLAY.password = async (t, gi) => {
   const [partner, oppGiver, oppGuess] = cast(gi, ["Rosie Ruffles", "Duke Dazzle", "Sammy Swing"], ["🎀", "🎩", "🎷"]);
+  oppGiver.rival = oppGuess.rival = true;
   const d = await loadRound(t, "password");
   remember("password", d.words.map(w => w.word).concat(d.lightning.map(w => w.word)));
   const P = [{ name: "You + " + partner.name, emoji: "⭐", me: true, score: 0 }, { name: oppGiver.name + " + " + oppGuess.name, emoji: "🎩", score: 0 }];
+  const SBP = () => practice() ? [P[0]] : P;
   const words = d.words.slice(0, 5);
   for (let w = 0; w < words.length; w++) {
     const word = words[w];
-    let value = 10, k = 0, team = w % 2, solved = -1, hinted = false;
-    const draw = () => paint(`${sb(P, team)}<div class="row"><span class="chip">Word ${w + 1} of ${words.length}</span><span class="chip">Worth ${value} points</span></div>
+    let value = 10, k = 0, team = practice() ? 0 : w % 2, solved = -1, hinted = false;
+    const draw = () => paint(`${sb(SBP(), team)}<div class="row"><span class="chip">Word ${w + 1} of ${words.length}</span><span class="chip">Worth ${value} points</span></div>
       <div class="panel" style="text-align:center"><div class="sub">Clues so far</div><div class="big" id="clues">${word.clues.slice(0, k).map(esc).join(" · ") || "…"}</div></div><div id="ansArea"></div>`);
     draw();
     await say(HOST, `Word number ${w + 1}. It's worth 10 points. ${team === 0 ? partner.name + ", give the first clue." : oppGiver.name + "'s team goes first."}`, t);
@@ -1244,7 +1280,7 @@ PLAY.password = async (t, gi) => {
         $("clues").innerHTML = word.clues.slice(0, k + 1).map((c, i) => i === k ? `<span style="color:var(--gc)">${esc(c)}</span>` : esc(c)).join(" · ");
         await say(partner, word.clues[k] + ".", t, { min: 700 });
         const a = await getAnswer(t, { label: "Your one-word guess:", hint: word.hint, btn: "Guess", onHint: () => { hinted = true; } });
-        if (await isRight(t, a.text, word.word, word.aliases, "Secret word")) { solved = 0; fx.ding(); P[0].score += hinted ? Math.ceil(value / 2) : value; }
+        if (await isRight(t, a.text, word.word, word.aliases, "Secret word")) { solved = 0; fx.ding(); P[0].score += hinted && hintCost() ? Math.ceil(value / 2) : value; }
         else { fx.buzz(); await say(HOST, `"${a.text}"? No, sorry.`, t, { min: 700 }); }
       } else {
         $("clues").innerHTML = word.clues.slice(0, k + 1).map((c, i) => i === k ? `<span style="color:#5be0ff">${esc(c)}</span>` : esc(c)).join(" · ");
@@ -1255,12 +1291,12 @@ PLAY.password = async (t, gi) => {
         await say(oppGuess, guess + "?", t, { min: 700 });
         if (knows) { solved = 1; fx.ding(); P[1].score += value; } else fx.buzz();
       }
-      if (solved < 0) { k++; value--; team = 1 - team; }
+      if (solved < 0) { k++; value--; if (!practice()) team = 1 - team; }
     }
     draw();
     $("clues").innerHTML = word.clues.slice(0, Math.min(k + 1, word.clues.length)).map(esc).join(" · ");
     $("ansArea").innerHTML = `<div class="big">The word was <span style="color:var(--gc)">${esc(word.word.toUpperCase())}</span></div><div class="row">${learnBtn(word.word, word.word, "Secret word in a word game. Cover where the word comes from.")}<button class="go" id="nextBtn" type="button">${w < words.length - 1 ? "Next Word ▶" : "Lightning Round ▶"}</button></div>`;
-    document.querySelector(".sb").outerHTML = sb(P);
+    document.querySelector(".sb").outerHTML = sb(SBP());
     await say(HOST, solved === 0 ? `Yes! The word was ${word.word}!` : solved === 1 ? `${oppGuess.name} got it. The word was ${word.word}.` : `Nobody got it! The word was ${word.word}.`, t, { nowait: true });
     await waitFor(t, r => { $("nextBtn").onclick = r; });
   }
@@ -1288,7 +1324,7 @@ PLAY.password = async (t, gi) => {
   tm.stop();
   const win = P[0].score >= P[1].score;
   if (got === L.length) fx.fanfare();
-  endCard(t, got === L.length ? "⚡ Lightning Perfect!" : "That's the game!", [`Final score: You <b>${P[0].score}</b> · ${esc(P[1].name)} <b>${P[1].score}</b>`, win ? "You won the main game!" : "The other team edged you out this time.", `Lightning Round: <b>${got} of ${L.length}</b> words`,
+  endCard(t, got === L.length ? "⚡ Lightning Perfect!" : "That's the game!", [practice() ? `Your score: <b>${P[0].score}</b> points` : `Final score: You <b>${P[0].score}</b> · ${esc(P[1].name)} <b>${P[1].score}</b>`, practice() ? "Nice practice round!" : win ? "You won the main game!" : "The other team edged you out this time.", `Lightning Round: <b>${got} of ${L.length}</b> words`,
     `<span style="font-size:15px">Lightning words: ${L.map(w => esc(w.word)).join(" · ")}</span>`]);
   await say(HOST, `Lightning Round: ${got} of ${L.length}! Thanks for playing One Word Clue!`, t);
 };
@@ -1313,6 +1349,7 @@ function drawWheel(cv, segs, cols, rot, small) {
   cx.beginPath(); cx.arc(W / 2, W / 2, 20, 0, 2 * Math.PI); cx.fillStyle = "#ffd166"; cx.fill();
 }
 async function spinWheel(t, cv, segs, cols, small) {
+  if (S.quick && S.mode === "comp") { const k = Math.floor(Math.random() * segs.length); const rot = ((2 * Math.PI - k * 2 * Math.PI / segs.length) % (2 * Math.PI)); ROT[cv.id] = rot; drawWheel(cv, segs, cols, rot, small); return segs[k]; }
   const n = segs.length, target = Math.floor(Math.random() * n), step = 2 * Math.PI / n, TAU = 2 * Math.PI;
   const start = ROT[cv.id] || 0;
   const base = start + ri(3, 5) * TAU;
@@ -1332,16 +1369,18 @@ async function spinWheel(t, cv, segs, cols, small) {
 }
 PLAY.wheel = async (t, gi) => {
   const opp = cast(gi, ["Hank Hightower", "Coco Bellamy"], ["🏈", "🌸"]);
+  opp.forEach(o => o.rival = true);
   const d = await loadRound(t, "wheel");
   remember("wheel", d.puzzles.map(p => p.phrase).concat([d.bonus.phrase]));
-  const P = [Object.assign({}, YOU, { name: "You", score: 0, bank: 0 }), Object.assign({}, opp[0], { score: 0, bank: 0 }), Object.assign({}, opp[1], { score: 0, bank: 0 })];
+  const P = [Object.assign({}, YOU, { name: "You", score: 0, bank: 0 }), Object.assign({}, opp[0], { score: 0, bank: 0 }), Object.assign({}, opp[1], { score: 0, bank: 0 })].slice(0, practice() ? 1 : 3);
+  const N = P.length;
   P.forEach(p => p.fmt = v => money(v));
   const VOW = "AEIOU", FREQ = "RSTLNDHCMPGBFYWKVXZJQ";
   for (let pi = 0; pi < 3; pi++) {
     const pz = d.puzzles[pi];
     const phrase = pz.phrase;
     const used = new Set();
-    let turn = pi % 3, solved = false, lastMsg = "";
+    let turn = pi % N, solved = false, lastMsg = "";
     P.forEach(p => p.bank = 0);
     const letters = new Set(phrase.replace(/[^A-Z]/g, "").split(""));
     const shown = () => [...letters].filter(l => used.has(l)).length;
@@ -1360,10 +1399,12 @@ PLAY.wheel = async (t, gi) => {
       return count;
     };
     let guard = 0;
-    while (!solved && guard++ < 80) {
+    while (!solved && guard++ < 120) {
+      if ([...letters].every(l => used.has(l))) { solved = true; break; } // whole puzzle showing: it counts as solved
       const p = P[turn];
       const vowelsLeft = [...VOW].some(v => !used.has(v));
       const consLeft = [...FREQ].some(c => !used.has(c));
+      S.quick = false;
       if (p.me) {
         draw(); drawWheel(cv(), WHEEL, WCOL, ROT.wh || 0);
         const act = await choose(t, $("ansArea"), [{ label: "🎡 Spin", v: "spin", off: !consLeft }, { label: "Buy a Vowel ($250)", v: "vowel", off: p.bank < 250 || !vowelsLeft }, { label: "Solve", v: "solve" }, { label: "💡 Hint", v: "hint", ghost: true, sm: true }]);
@@ -1371,27 +1412,28 @@ PLAY.wheel = async (t, gi) => {
         if (act === "spin") {
           $("ansArea").innerHTML = "";
           const v = await spinWheel(t, cv(), WHEEL, WCOL);
-          if (v === "BANKRUPT") { p.bank = 0; fx.sad(); await say(HOST, "Oh no, Bankrupt!", t); turn = (turn + 1) % 3; continue; }
-          if (v === "LOSE A TURN") { fx.buzz(); await say(HOST, "Lose a Turn. Sorry!", t); turn = (turn + 1) % 3; continue; }
+          if (v === "BANKRUPT") { p.bank = 0; fx.sad(); await say(HOST, "Oh no, Bankrupt!", t); turn = (turn + 1) % N; continue; }
+          if (v === "LOSE A TURN") { fx.buzz(); await say(HOST, "Lose a Turn. Sorry!", t); turn = (turn + 1) % N; continue; }
           await say(HOST, `${money(v)}! Pick a consonant.`, t, { nowait: true });
           $("ansArea").innerHTML = `<div class="letters">${[..."BCDFGHJKLMNPQRSTVWXYZ"].map(c => `<button type="button" data-l="${c}" ${used.has(c) ? "disabled" : ""}>${c}</button>`).join("")}</div>`;
           const L = await waitFor(t, r => $("ansArea").querySelectorAll("[data-l]").forEach(b => b.onclick = () => r(b.dataset.l)));
           const n = await reveal(L, v);
           if (n) { p.bank += n * v; await say(HOST, `There ${n === 1 ? "is one " + L : "are " + n + " " + L + "'s"}! That's ${money(n * v)}.`, t); }
-          else { await say(HOST, `Sorry, no ${L}.`, t); turn = (turn + 1) % 3; }
+          else { await say(HOST, `Sorry, no ${L}.`, t); turn = (turn + 1) % N; }
         } else if (act === "vowel") {
           $("ansArea").innerHTML = `<div class="letters">${[...VOW].map(c => `<button type="button" class="v" data-l="${c}" ${used.has(c) ? "disabled" : ""}>${c}</button>`).join("")}</div>`;
           const L = await waitFor(t, r => $("ansArea").querySelectorAll("[data-l]").forEach(b => b.onclick = () => r(b.dataset.l)));
           p.bank -= 250;
           const n = await reveal(L, 0);
-          if (n) await say(HOST, `Yes, ${n} ${L}${n > 1 ? "'s" : ""}.`, t); else { await say(HOST, `No ${L}, sorry.`, t); turn = (turn + 1) % 3; }
+          if (n) await say(HOST, `Yes, ${n} ${L}${n > 1 ? "'s" : ""}.`, t); else { await say(HOST, `No ${L}, sorry.`, t); turn = (turn + 1) % N; }
         } else {
           const a = await getAnswer(t, { label: "Solve the puzzle:", btn: "Solve It" });
           const g = a.text.toUpperCase().replace(/[^A-Z]/g, ""), real = phrase.replace(/[^A-Z]/g, "");
-          if (g === real || (real.length > 10 && lev(g, real) <= 1)) { solved = true; } else { fx.buzz(); await say(HOST, "That's not it, sorry!", t); turn = (turn + 1) % 3; }
+          if (g === real || (real.length > 10 && lev(g, real) <= 1)) { solved = true; } else { fx.buzz(); await say(HOST, "That's not it, sorry!", t); turn = (turn + 1) % N; }
         }
       } else {
-        await wait(500, t);
+        S.quick = true;
+        await wait(practice() ? 500 : 150, t);
         const r = ratio();
         if (r >= 0.55 && Math.random() < r) {
           await say(p, "I'd like to solve: " + phrase.toLowerCase().replace(/\b\w/g, c => c.toUpperCase()) + "!", t);
@@ -1402,22 +1444,23 @@ PLAY.wheel = async (t, gi) => {
           await say(p, `I'd like to buy an ${L}.`, t, { min: 800 });
           p.bank -= 250;
           const n = await reveal(L, 0);
-          if (!n) { await say(HOST, `No ${L}.`, t, { min: 700 }); turn = (turn + 1) % 3; }
+          if (!n) { await say(HOST, `No ${L}.`, t, { min: 700 }); turn = (turn + 1) % N; }
           continue;
         }
-        if (!consLeft) { turn = (turn + 1) % 3; continue; }
+        if (!consLeft) { turn = (turn + 1) % N; continue; }
         await say(p, "Spin the wheel!", t, { min: 500 });
         const v = await spinWheel(t, cv(), WHEEL, WCOL);
-        if (v === "BANKRUPT") { p.bank = 0; fx.sad(); await say(HOST, `Bankrupt! Sorry, ${p.name}.`, t); turn = (turn + 1) % 3; continue; }
-        if (v === "LOSE A TURN") { fx.buzz(); await say(HOST, "Lose a Turn!", t); turn = (turn + 1) % 3; continue; }
+        if (v === "BANKRUPT") { p.bank = 0; fx.sad(); await say(HOST, `Bankrupt! Sorry, ${p.name}.`, t); turn = (turn + 1) % N; continue; }
+        if (v === "LOSE A TURN") { fx.buzz(); await say(HOST, "Lose a Turn!", t); turn = (turn + 1) % N; continue; }
         const pool = [...FREQ].filter(c => !used.has(c)).slice(0, 4);
         const L = pool[Math.random() < 0.55 ? 0 : ri(0, pool.length - 1)];
         await say(p, `${money(v)}… I'll take a ${L}.`, t, { min: 800 });
         const n = await reveal(L, v);
         if (n) { p.bank += n * v; await say(HOST, `${n} ${L}${n > 1 ? "'s" : ""}!`, t, { min: 700 }); }
-        else { await say(HOST, `No ${L}.`, t, { min: 700 }); turn = (turn + 1) % 3; }
+        else { await say(HOST, `No ${L}.`, t, { min: 700 }); turn = (turn + 1) % N; }
       }
     }
+    S.quick = false;
     phrase.split("").forEach(c => /[A-Z]/.test(c) && used.add(c));
     const winner = P[turn];
     winner.score += Math.max(winner.bank, 1000);
@@ -1464,10 +1507,11 @@ PLAY.wheel = async (t, gi) => {
 // ===================== CH 6 · Answer to the Question =====================
 PLAY.board = async (t, gi) => {
   const opp = cast(gi, ["Vera Velvet", "Ziggy Jones"], ["🌹", "⚡"]);
+  opp.forEach(o => o.rival = true);
   const d = await loadRound(t, "board");
   remember("board", d.categories.map(c => c.title));
   const teen = S.age === "teen";
-  const P = [Object.assign({}, YOU, { name: "You", score: 0, fmt: money }), Object.assign({}, opp[0], { score: 0, fmt: money }), Object.assign({}, opp[1], { score: 0, fmt: money })];
+  const P = [Object.assign({}, YOU, { name: "You", score: 0, fmt: money }), Object.assign({}, opp[0], { score: 0, fmt: money }), Object.assign({}, opp[1], { score: 0, fmt: money })].slice(0, practice() ? 1 : 3);
   const cats = d.categories.slice(0, 6), vals = [200, 400, 600, 800, 1000];
   const used = cats.map(() => [0, 0, 0, 0, 0]);
   const dd = { c: ri(0, 5), r: ri(2, 4) };
@@ -1475,7 +1519,7 @@ PLAY.board = async (t, gi) => {
   const left = () => used.flat().filter(x => !x).length;
   const draw = () => paint(`${sb(P, control)}<div class="jb">${cats.map(c => `<div class="h">${esc(c.title)}</div>`).join("")}${vals.map((v, r) => cats.map((c, ci) => `<button type="button" data-c="${ci}" data-r="${r}" ${used[ci][r] ? "disabled" : ""}>$${v}</button>`).join("")).join("")}</div><div id="ansArea"></div>`);
   draw();
-  await say(HOST, `Here are today's categories: ${cats.map(c => c.title).join(", ")}. You pick first!`, t);
+  await say(HOST, `Here are today's categories: ${cats.map(c => c.title).join(", ")}. ${practice() ? "Every clue is yours!" : "You pick first!"}`, t);
   while (left() > 0) {
     draw();
     let ci, r;
@@ -1518,7 +1562,7 @@ PLAY.board = async (t, gi) => {
       await say(HOST, clue.clue, t);
       // the buzz-in race: type to buzz in before the clock runs out
       const secs = teen ? 12 : 8;
-      $("ansArea").innerHTML = `<div class="row"><div class="timer" id="tm">${secs}</div><span class="sub">Type to buzz in!</span></div><div id="bz"></div>`;
+      $("ansArea").innerHTML = `<div class="row"><div class="timer" id="tm">${secs}</div><span class="sub">${practice() ? "Take your shot!" : "Type to buzz in!"}</span></div><div id="bz"></div>`;
       let timesUp = null, buzzed = false;
       const tm = timer(t, secs, $("tm"), () => timesUp && timesUp());
       timer.hold = false;
@@ -1528,12 +1572,12 @@ PLAY.board = async (t, gi) => {
       if (!a.timeup && !a.pass) {
         const right = await isRight(t, a.text, clue.answer, clue.aliases, clue.clue);
         if (right) {
-          P[0].score += a.hinted ? Math.round(value / 2) : value; control = 0; taken = true; fx.ding();
-          await say(HOST, `Correct!${a.hinted ? " Half the value with the hint." : ""}${!teen && !/^\s*(what|who|where|when)\b/i.test(a.text) ? " Remember to phrase it as a question next time!" : ""}`, t);
+          P[0].score += a.hinted && hintCost() ? Math.round(value / 2) : value; control = 0; taken = true; fx.ding();
+          await say(HOST, `Correct!${a.hinted && hintCost() ? " Half the value with the hint." : ""}${!teen && !/^\s*(what|who|where|when)\b/i.test(a.text) ? " Remember to phrase it as a question next time!" : ""}`, t);
         } else { if (!teen) P[0].score -= value; fx.buzz(); await say(HOST, "No, sorry.", t, { min: 700 }); }
       }
       if (!taken) {
-        const order = shuffle([1, 2]);
+        const order = practice() ? [] : shuffle([1, 2]);
         for (const oi of order) {
           if (Math.random() < 0.78 - r * 0.11) { P[oi].score += value; control = oi; taken = true; fx.ding(); await say(P[oi], `What is ${clue.answer}?`, t, { min: 900 }); await say(HOST, `That's right, ${P[oi].name}!`, t, { min: 600 }); break; }
         }
@@ -1556,7 +1600,7 @@ PLAY.board = async (t, gi) => {
       if (wager >= 0 && wager <= P[0].score) break;
     }
   } else await say(HOST, "You'll play along for fun since you don't have money to wager.", t);
-  const ow = [1, 2].map(i => Math.max(0, Math.round(P[i].score * rnd(0.2, 0.7) / 100) * 100));
+  const ow = practice() ? [] : [1, 2].map(i => Math.max(0, Math.round(P[i].score * rnd(0.2, 0.7) / 100) * 100));
   $("cv").textContent = F.clue;
   await say(HOST, F.clue + " You have 30 seconds.", t);
   $("ansArea").innerHTML = `<div class="row"><div class="timer" id="tm">30</div></div><div id="fz"></div>`;
@@ -1567,7 +1611,7 @@ PLAY.board = async (t, gi) => {
   const right = !a.timeup && await isRight(t, a.text, F.answer, F.aliases, F.clue);
   P[0].score += right ? wager : -wager;
   const lines = [`${right ? "✅" : "❌"} You ${right ? "+" : "−"}${money(wager)}`];
-  for (const i of [1, 2]) { const ok = Math.random() < 0.5; P[i].score += ok ? ow[i - 1] : -ow[i - 1]; lines.push(`${ok ? "✅" : "❌"} ${esc(P[i].name)} ${ok ? "+" : "−"}${money(ow[i - 1])}`); }
+  for (const i of (practice() ? [] : [1, 2])) { const ok = Math.random() < 0.5; P[i].score += ok ? ow[i - 1] : -ow[i - 1]; lines.push(`${ok ? "✅" : "❌"} ${esc(P[i].name)} ${ok ? "+" : "−"}${money(ow[i - 1])}`); }
   right ? fx.ding() : fx.buzz();
   await say(HOST, `The correct response: What is ${F.answer}?`, t);
   const best = P.slice().sort((x, y) => y.score - x.score)[0];
@@ -1581,8 +1625,8 @@ const hasLine = (m, k) => LINES.some(l => l.every(i => m[i] === k));
 PLAY.squares = async (t, gi) => {
   const starNames = shuffle(NAMES.slice(0, 16)).slice(0, 9);
   const stars = cast(gi, starNames, starNames.map(n => FACES[NAMES.indexOf(n)]));
-  const opp = cast(gi, ["Millie Marquee"], ["🎬"])[0];
-  opp.vk = "p" + ((gi * 5 + 16) % 17);
+  const opp = cast(gi, [practice() ? "The House" : "Millie Marquee"], [practice() ? "🏠" : "🎬"])[0];
+  opp.vk = "p" + ((gi * 5 + 16) % 17); opp.rival = true;
   const d = await loadRound(t, "squares");
   remember("squares", d.questions.map(q => q.q));
   const marks = Array(9).fill("");
@@ -1604,10 +1648,11 @@ PLAY.squares = async (t, gi) => {
     return -1;
   };
   draw();
-  await say(HOST, `Our nine stars are in their squares. You're X, and ${opp.name} is O. Pick a star!`, t);
+  await say(HOST, practice() ? "Our nine stars are in their squares. You're X. Every square is yours, but a wrong call goes to the House as an O. Pick a star!" : `Our nine stars are in their squares. You're X, and ${opp.name} is O. Pick a star!`, t);
   while (winner < 0 && qi < d.questions.length) {
     const q = d.questions[qi++];
     let idx;
+    S.quick = turn === 1;
     draw();
     if (turn === 0) {
       $("ansArea").innerHTML = `<div class="sub">Your turn! Tap a star.</div>`;
@@ -1649,8 +1694,10 @@ PLAY.squares = async (t, gi) => {
     await say(HOST, `${truth ? "The star told the truth" : "The star was bluffing"}! The answer is ${q.answer}. ${correct ? `${whoName} ${turn === 0 ? "win" : "wins"} the square!` : got ? `${turn === 0 ? opp.name : "You"} ${turn === 0 ? "gets" : "get"} the square.` : "But you have to earn a winning square yourself, so it stays open."}`, t, { nowait: true });
     winner = over();
     await waitFor(t, r => { $("nextBtn").onclick = r; });
-    turn = 1 - turn;
+    S.quick = false;
+    if (!practice()) turn = 1 - turn;
   }
+  S.quick = false;
   if (winner < 0) winner = marks.filter(m => m === "X").length >= marks.filter(m => m === "O").length ? 0 : 1;
   draw(-1);
   endCard(t, winner === 0 ? "🏆 You Win Tic-Tac-Truth!" : `${esc(opp.name)} wins this one!`, [`Squares: You <b>${marks.filter(m => m === "X").length}</b> · ${esc(opp.name)} <b>${marks.filter(m => m === "O").length}</b>`, winner === 0 ? "You can spot a bluff!" : "Those stars are tricky. Play again?"]);
@@ -1661,28 +1708,29 @@ PLAY.squares = async (t, gi) => {
 const MISSES = ["Um… a sandwich?", "My uncle's garage?", "Bananas!", "A trampoline?", "Socks?", "The moon?", "A rubber duck!", "Uh… pass?"];
 PLAY.feud = async (t, gi) => {
   const fam = cast(gi, ["Aunt Bea Appleby", "Gus Appleby"], ["👵", "👴"]);
+  fam.forEach(f => f.rival = true);
   const mate = cast(gi, ["Cousin Kit"], ["🧢"])[0]; mate.vk = "p" + ((gi * 5 + 9) % 17);
   const d = await loadRound(t, "feud");
   remember("feud", d.questions.map(q => q.q).concat(d.fast.map(q => q.q)));
-  const P = [{ name: "Your Family", emoji: "⭐", me: true, score: 0 }, { name: "The Applebys", emoji: "🍎", score: 0 }];
+  const P0 = [{ name: "Your Family", emoji: "⭐", me: true, score: 0 }, { name: "The Applebys", emoji: "🍎", score: 0 }];
+  const P = P0; const SBP = () => practice() ? [P[0]] : P;
   const mult = [1, 1, 2];
   for (let r = 0; r < 3; r++) {
     const q = d.questions[r], A = q.answers.slice(0, 6).sort((a, b) => b.points - a.points);
     const shown = A.map(() => false);
     let strikes = 0, bank = 0, control = -1;
-    const draw = (msg) => paint(`${sb(P, control)}<div class="row"><span class="chip">Round ${r + 1} of 3${mult[r] > 1 ? " · DOUBLE POINTS" : ""}</span><span class="chip">Bank: ${bank * mult[r]}</span></div>
+    const draw = (msg) => paint(`${sb(SBP(), control)}<div class="row"><span class="chip">Round ${r + 1} of 3${mult[r] > 1 ? " · DOUBLE POINTS" : ""}</span><span class="chip">Bank: ${bank * mult[r]}</span></div>
       <div class="panel q">${esc(q.q)}</div><div class="note">Our best guess at what 100 people would say</div>
       <div class="fb">${A.map((a, i) => shown[i] ? `<div><span>${esc(a.text)}</span><span class="pt">${a.points}</span></div>` : `<div class="hid">${i + 1}</div>`).join("")}</div>
       <div class="strikes">${"✖".repeat(strikes)}</div>${msg ? `<div class="sub">${msg}</div>` : ""}<div id="ansArea"></div>`);
     const show = i => { if (!shown[i]) { shown[i] = true; bank += A[i].points; fx.ding(); } };
-    draw("Face-off!");
-    await say(HOST, `Round ${r + 1}${mult[r] > 1 ? ", double points" : ""}. Face-off! ${q.q}`, t);
-    // face-off: the Applebys answer, then you
-    const oppHit = Math.random() < 0.8 ? Math.min(A.length - 1, Math.floor(Math.pow(Math.random(), 1.6) * A.length)) : -1;
-    await say(fam[0], oppHit >= 0 ? A[oppHit].text + "!" : pickOne(MISSES), t, { min: 800 });
-    if (oppHit >= 0) show(oppHit); else fx.buzz();
+    draw(practice() ? "" : "Face-off!");
+    await say(HOST, `Round ${r + 1}${mult[r] > 1 ? ", double points" : ""}. ${practice() ? "" : "Face-off! "}${q.q}`, t);
+    // face-off: the Applebys answer, then you (Competition only)
+    const oppHit = practice() ? -1 : Math.random() < 0.8 ? Math.min(A.length - 1, Math.floor(Math.pow(Math.random(), 1.6) * A.length)) : -1;
+    if (!practice()) { await say(fam[0], oppHit >= 0 ? A[oppHit].text + "!" : pickOne(MISSES), t, { min: 800 }); if (oppHit >= 0) show(oppHit); else fx.buzz(); }
     draw();
-    const a = await getAnswer(t, { label: "Your face-off answer:", hint: q.hint, btn: "Answer" });
+    const a = await getAnswer(t, { label: practice() ? "Your first answer:" : "Your face-off answer:", hint: q.hint, btn: "Answer" });
     const mi = await whichMatch(t, a.text, A, q.q, false);
     if (mi >= 0 && !shown[mi]) show(mi); else if (mi < 0) fx.buzz();
     control = (mi >= 0 && (oppHit < 0 || mi < oppHit)) || oppHit < 0 ? 0 : 1;
@@ -1698,7 +1746,8 @@ PLAY.feud = async (t, gi) => {
         else { strikes++; fx.buzz(); draw(); await say(HOST, `Strike ${strikes}!`, t, { min: 600 }); }
       }
       draw();
-      if (strikes >= 3) {
+      if (strikes >= 3 && practice()) { P[0].score += bank * mult[r]; await say(HOST, `Three strikes! You bank ${bank * mult[r]} points.`, t); }
+      else if (strikes >= 3) {
         await say(HOST, "Three strikes! The Applebys can steal.", t);
         const open = shown.map((s, i) => s ? -1 : i).filter(i => i >= 0);
         const steal = Math.random() < 0.5 && open.length ? open[0] : -1;
@@ -1706,8 +1755,9 @@ PLAY.feud = async (t, gi) => {
         if (steal >= 0) { show(steal); P[1].score += bank * mult[r]; } else { fx.buzz(); P[0].score += bank * mult[r]; }
       } else { P[0].score += bank * mult[r]; fx.applause(); }
     } else {
+      S.quick = true;
       while (strikes < 3 && shown.some(s => !s)) {
-        await wait(400, t);
+        await wait(practice() ? 400 : 150, t);
         const open = shown.map((s, i) => s ? -1 : i).filter(i => i >= 0);
         const hit = Math.random() < 0.62;
         const who = fam[(strikes + open.length) % 2];
@@ -1715,6 +1765,7 @@ PLAY.feud = async (t, gi) => {
         else { await say(who, pickOne(MISSES), t, { min: 700 }); strikes++; fx.buzz(); }
         draw();
       }
+      S.quick = false;
       if (strikes >= 3) {
         await say(HOST, "Three strikes! Your family can steal with one answer.", t);
         const g = await getAnswer(t, { label: "Your steal answer:", btn: "Steal" });
@@ -1728,10 +1779,10 @@ PLAY.feud = async (t, gi) => {
     $("ansArea").innerHTML = `<div class="row"><button class="go" id="nextBtn" type="button">${r < 2 ? "Next Round ▶" : "Final Score ▶"}</button></div>`;
     await waitFor(t, res => { $("nextBtn").onclick = res; });
   }
-  const won = P[0].score >= P[1].score;
-  paint(`${sb(P)}<div class="title">${won ? "Your family wins!" : "The Applebys win!"}</div><div class="sub">${won ? "Time for the Quick Round. You and Cousin Kit need 200 points together." : "You can still play the Quick Round for fun. You and Cousin Kit need 200 points together."}</div><div class="row"><button class="go" id="qr" type="button">▶ Play the Quick Round</button></div>`);
+  const won = practice() || P[0].score >= P[1].score;
+  paint(`${sb(SBP())}<div class="title">${practice() ? `Your family scored ${P[0].score}!` : won ? "Your family wins!" : "The Applebys win!"}</div><div class="sub">${won ? "Time for the Quick Round. You and Cousin Kit need 200 points together." : "You can still play the Quick Round for fun. You and Cousin Kit need 200 points together."}</div><div class="row"><button class="go" id="qr" type="button">▶ Play the Quick Round</button></div>`);
   fx.applause();
-  await say(HOST, `${won ? "Your family wins the game!" : "The Applebys win the game."} Now, the Quick Round. Five questions. Cousin Kit already answered. Together you need 200 points.`, t, { nowait: true });
+  await say(HOST, `${practice() ? "Great practice!" : won ? "Your family wins the game!" : "The Applebys win the game."} Now, the Quick Round. Five questions. Cousin Kit already answered. Together you need 200 points.`, t, { nowait: true });
   await waitFor(t, res => { $("qr").onclick = res; });
   const F = d.fast.slice(0, 5).map(q => Object.assign({}, q, { answers: q.answers.slice(0, 5).sort((a, b) => b.points - a.points) }));
   const kit = F.map(q => Math.random() < 0.85 ? Math.min(q.answers.length - 1, Math.floor(Math.pow(Math.random(), 1.5) * q.answers.length)) : -1);
@@ -1836,192 +1887,6 @@ PLAY.truth = async (t, gi) => {
   $("againBtn").textContent = "▶ Next Mystery Person";
 };
 
-// ===================== CH 10 · Closest Without Going Over =====================
-PLAY.price = async (t, gi) => {
-  const era = S.era || "today", eraName = era === "today" ? "today's" : era;
-  const bid = cast(gi, ["Rex Rocket", "Lulu Starlight", "Chuck Barnaby"], ["🤠", "👑", "😎"]);
-  const d = await loadRound(t, "price", { era });
-  remember("price", d.items.map(i => i.name));
-  const items = d.items.slice();
-  let won = 0, ii = 0;
-  const next = () => items[ii++ % items.length];
-  const rowGames = shuffle(["pick", "hilo", "rank", "climb"]);
-  const fmtBid = v => price(v);
-  const bidAI = p => Math.max(1, Math.round(p * Math.exp(rnd(-0.45, 0.35)) * (p < 20 ? 100 : 1)) / (p < 20 ? 100 : 1));
-  const hdr = () => `<div class="row"><span class="chip">Prices: ${esc(era === "today" ? "Today" : era)} (approximate)</span><span class="chip">Your winnings: ${money(won)}</span></div>`;
-  for (let row = 0; row < 3; row++) {
-    const it = next();
-    paint(`${hdr()}<div class="title">Bid on This!</div><div class="panel" style="text-align:center"><div class="big">${esc(it.name)}</div><div class="sub">${esc(it.desc)}</div></div><div class="bids" id="bids"></div><div id="ansArea"></div>`);
-    await say(HOST, `Item up for bids: ${it.name}. ${it.desc}`, t);
-    const bids = [];
-    const showBids = (win) => { $("bids").innerHTML = bids.map(b => `<div class="b ${win === b ? "win" : ""}"><div class="n">${esc(b.who.name)}</div><div class="v">${fmtBid(b.v)}</div></div>`).join(""); };
-    for (const k of [0, 1]) { const v = bidAI(it.price); bids.push({ who: bid[k], v }); showBids(); await say(bid[k], fmtBid(v) + "!", t, { min: 700 }); }
-    let mine;
-    while (true) {
-      const a = await getAnswer(t, { label: "Your bid in dollars:", type: "num", example: "Closest without going over wins.", hint: it.hint, btn: "Bid" });
-      mine = Number(a.text.replace(/[^0-9.]/g, ""));
-      if (mine > 0 && !bids.some(b => b.v === mine)) break;
-      await say(HOST, mine > 0 ? "Someone already bid that. Pick a different amount." : "Type a dollar amount.", t, { min: 800 });
-    }
-    bids.push({ who: YOU, v: mine, me: true }); showBids();
-    // last bidder: sometimes bids $1 over the highest
-    const hi = Math.max(...bids.map(b => b.v));
-    const last = Math.random() < 0.35 && hi < it.price * 1.2 ? hi + 1 : bidAI(it.price);
-    bids.push({ who: bid[2], v: bids.some(b => b.v === last) ? last + 1 : last }); showBids();
-    await say(bid[2], last === hi + 1 ? "One dollar more!" : fmtBid(last) + ".", t, { min: 700 });
-    let under = bids.filter(b => b.v <= it.price);
-    const w = under.length ? under.sort((a, b) => b.v - a.v)[0] : bids.slice().sort((a, b) => a.v - b.v)[0];
-    $("ansArea").innerHTML = `<div class="row"><span class="tag">Actual price: ${price(it.price)}</span></div>`;
-    showBids(w); fx.reveal();
-    await say(HOST, `The actual ${eraName} price is ${price(it.price)}. ${under.length ? "" : "Everybody went over, so the lowest bid wins. "}${w.me ? "You win!" : w.who.name + " wins it."}`, t);
-    if (w.me) {
-      fx.applause(); won += it.price;
-      if (mine === it.price) { won += 100; await say(HOST, "And it's the exact price! A 100 dollar bonus!", t); }
-      $("ansArea").innerHTML += `<div class="row">${learnBtn(it.name, price(it.price), `Price of ${it.name} in ${era === "today" ? "today's prices" : era}`)}<button class="go" id="nextBtn" type="button">Come On Down to the Pricing Game ▶</button></div>`;
-      await waitFor(t, r => { $("nextBtn").onclick = r; });
-      won += await pricingGame(t, rowGames[row % rowGames.length], next, hdr, eraName);
-    } else {
-      $("ansArea").innerHTML += `<div class="row">${learnBtn(it.name, price(it.price), `Price of ${it.name} in ${era === "today" ? "today's prices" : era}`)}<button class="go" id="nextBtn" type="button">Next Item ▶</button></div>`;
-      await waitFor(t, r => { $("nextBtn").onclick = r; });
-    }
-  }
-  // the Big Wheel: closest to 100 without going over
-  const WV = Array.from({ length: 20 }, (_, i) => (i + 1) * 5);
-  const WC = WV.map((v, i) => v === 100 ? "#ffd166" : ["#e63946", "#2a9d8f", "#f4a261", "#577590"][i % 4]);
-  const players = [{ who: YOU, me: true }, { who: bid[0] }, { who: bid[1] }];
-  paint(`${hdr()}<div class="title">🎡 The Big Wheel</div><div class="sub">Get closest to 100 without going over. Spin once, or twice and add them up. Exactly 100 wins a $1,000 bonus!</div><div class="wheelwrap"><div class="ptr"></div><canvas class="wheel" id="bw" width="300" height="300"></canvas></div><div class="bids" id="bwb"></div><div id="ansArea"></div>`);
-  drawWheel($("bw"), WV, WC, 0, true);
-  const paintBW = () => { $("bwb").innerHTML = players.map(p => `<div class="b ${p.win ? "win" : ""}"><div class="n">${esc(p.who.name)}</div><div class="v">${p.total == null ? "—" : p.total > 100 ? "OVER" : p.total}</div></div>`).join(""); };
-  paintBW();
-  await say(HOST, "Time for the Big Wheel! You spin first.", t);
-  for (const p of players) {
-    p.total = 0;
-    let spins = 0;
-    while (spins < 2) {
-      if (p.me) {
-        if (spins === 1) {
-          const again = await choose(t, $("ansArea"), [{ label: `Spin again (you have ${p.total})`, v: true }, { label: `Stay at ${p.total}`, v: false }]);
-          if (!again) break;
-        } else await choose(t, $("ansArea"), [{ label: "🎡 Spin!", v: true }]);
-        $("ansArea").innerHTML = "";
-      } else {
-        const best = Math.max(0, ...players.filter(x => x !== p && x.total != null && x.total <= 100).map(x => x.total));
-        if (spins === 1 && (p.total >= 70 && p.total > best)) break;
-        await say(p.who, spins ? "I'll spin again!" : "Here goes!", t, { min: 500 });
-      }
-      const v = await spinWheel(t, $("bw"), WV, WC, true);
-      p.total += v; spins++;
-      paintBW();
-      if (p.total > 100) { fx.buzz(); await say(HOST, `${p.total}. That's over 100, sorry!`, t, { min: 800 }); break; }
-      if (p.total === 100) { fx.fanfare(); await say(HOST, "A perfect 100!", t, { min: 800 }); break; }
-      await say(HOST, `${p.total}.`, t, { min: 500 });
-    }
-  }
-  const valid = players.filter(p => p.total <= 100).sort((a, b) => b.total - a.total);
-  if (valid.length) valid[0].win = true;
-  paintBW();
-  const meP = players[0];
-  if (meP.win) { won += meP.total === 100 ? 1000 : 0; fx.applause(); }
-  await say(HOST, valid.length ? (meP.win ? "You win the Big Wheel! You're going to the Final Showcase!" : `${valid[0].who.name} wins the wheel. But you get to bid on the showcase anyway, just for fun!`) : "Everyone went over!", t);
-  // Final Showcase
-  const sc = d.showcase, total = sc.items.slice(0, 3).reduce((s, x) => s + x.price, 0);
-  paint(`${hdr()}<div class="title">✨ The Final Showcase</div><div class="panel" style="text-align:center"><div class="big">${esc(sc.title)}</div>${sc.items.slice(0, 3).map(x => `<div class="q" style="font-weight:600">🎁 ${esc(x.name)}</div>`).join("")}</div><div class="bids" id="scb"></div><div id="ansArea"></div>`);
-  await say(HOST, `Your showcase: ${sc.title}! ${sc.items.slice(0, 3).map(x => x.name).join(", ")}. What's your bid for the whole package?`, t);
-  let myBid;
-  while (true) { const a = await getAnswer(t, { label: "Your showcase bid in dollars:", type: "num", btn: "Bid" }); myBid = Number(a.text.replace(/[^0-9.]/g, "")); if (myBid > 0) break; }
-  const rival = valid.length && !meP.win ? valid[0].who : bid[2];
-  const rb = Math.round(total * rnd(0.72, 1.12));
-  $("scb").innerHTML = `<div class="b"><div class="n">You</div><div class="v">${money(myBid)}</div></div><div class="b"><div class="n">${esc(rival.name)}</div><div class="v">${money(rb)}</div></div>`;
-  await say(rival, `I bid ${money(rb)}.`, t, { min: 800 });
-  const myOver = myBid > total, rOver = rb > total;
-  const meWins = !myOver && (rOver || total - myBid < total - rb);
-  const both = meWins && total - myBid <= 250;
-  $("ansArea").innerHTML = `<div class="row"><span class="tag">Actual retail price: ${money(total)}</span></div>`;
-  fx.reveal();
-  await say(HOST, `The actual ${eraName} price of your showcase: ${money(total)}. ${meWins ? (both ? "You're within 250 dollars, so you win BOTH showcases!" : "You win the showcase!") : myOver ? "Oh no, you went over." : rival.name + " was closer."}`, t);
-  if (meWins) { won += both ? total * 2 : total; fx.fanfare(); } else fx.sad();
-  endCard(t, meWins ? "🎉 Showcase Winner!" : "That's the show!", [`Your pretend winnings: <b>${money(won)}</b>`, `Prices from ${esc(era === "today" ? "today" : era)} (approximate)`, `Showcase: you bid ${money(myBid)}, the price was ${money(total)}`, learnBtn(sc.title, money(total), `Showcase prices in ${era === "today" ? "today's prices" : era}: ` + sc.items.map(x => x.name + " " + price(x.price)).join(", "), "Learn More: Then vs. Now")]);
-};
-async function pricingGame(t, kind, next, hdr, eraName) {
-  if (kind === "pick") {
-    const it = next(), real = it.price;
-    const fake = [real * rnd(0.5, 0.78), real * rnd(1.28, 1.7)].map(v => real < 20 ? Math.round(v * 100) / 100 : Math.round(v));
-    const opts = shuffle([real].concat(fake));
-    paint(`${hdr()}<div class="title">🏷️ Pick the Real Price</div><div class="panel" style="text-align:center"><div class="big">${esc(it.name)}</div><div class="sub">${esc(it.desc)}</div></div><div id="ansArea"></div>`);
-    await say(HOST, `This game is Pick the Real Price. ${it.name}. Which price is real?`, t);
-    const v = await choose(t, $("ansArea"), opts.map(o => ({ label: price(o), v: o })).concat([{ label: "💡 Hint", v: "hint", ghost: true, sm: true }]));
-    let pickd = v;
-    if (v === "hint") { say(HOST, "💡 Hint: " + it.hint, t, { nowait: true }); pickd = await choose(t, $("ansArea"), opts.map(o => ({ label: price(o), v: o }))); }
-    const ok = pickd === real;
-    ok ? fx.fanfare() : fx.buzz();
-    $("ansArea").innerHTML = `<div class="row"><span class="tag">Real price: ${price(real)}</span></div><div class="row">${learnBtn(it.name, price(real), "Price in " + eraName + " prices")}<button class="go" id="nextBtn" type="button">Continue ▶</button></div>`;
-    await say(HOST, ok ? `Yes! You win the ${it.name}!` : `Sorry, the real price is ${price(real)}.`, t, { nowait: true });
-    await waitFor(t, r => { $("nextBtn").onclick = r; });
-    return ok ? real : 0;
-  }
-  if (kind === "hilo") {
-    const four = [next(), next(), next(), next()];
-    const shown = four.map(it => { const f = Math.random() < 0.5 ? rnd(0.55, 0.85) : rnd(1.2, 1.55); const v = it.price * f; return it.price < 20 ? Math.round(v * 100) / 100 : Math.round(v); });
-    let right = 0;
-    for (let i = 0; i < 4; i++) {
-      const it = four[i];
-      paint(`${hdr()}<div class="title">⬆️ Higher or Lower ⬇️</div><div class="sub">Get 3 of 4 right to win them all!</div><div class="row"><span class="chip">Item ${i + 1} of 4</span><span class="chip">Right so far: ${right}</span></div><div class="panel" style="text-align:center"><div class="big">${esc(it.name)}</div><div class="sub">${esc(it.desc)}</div><div class="row" style="margin-top:8px"><span class="tag">${price(shown[i])}</span></div></div><div id="ansArea"></div>`);
-      await say(HOST, `${it.name}. Is the real price higher or lower than ${price(shown[i])}?`, t);
-      const v = await choose(t, $("ansArea"), [{ label: "⬆️ Higher", v: "hi" }, { label: "⬇️ Lower", v: "lo" }]);
-      const ok = (v === "hi") === (it.price > shown[i]);
-      if (ok) { right++; fx.ding(); } else fx.buzz();
-      $("ansArea").innerHTML = `<div class="row"><span class="tag">Real price: ${price(it.price)}</span></div><div class="row">${learnBtn(it.name, price(it.price), "Price in " + eraName + " prices")}<button class="go" id="nextBtn" type="button">Next ▶</button></div>`;
-      await say(HOST, ok ? "Right!" : `No, it's ${price(it.price)}.`, t, { min: 700, nowait: true });
-      await waitFor(t, r => { $("nextBtn").onclick = r; });
-    }
-    const win = right >= 3;
-    win ? fx.fanfare() : fx.sad();
-    await say(HOST, win ? `${right} of 4! You win all four prizes!` : `${right} of 4. You needed 3. So close!`, t);
-    return win ? four.reduce((s, x) => s + x.price, 0) : 0;
-  }
-  if (kind === "rank") {
-    const four = [next(), next(), next(), next()];
-    for (let i = 0; i < 4; i++) for (let j = i + 1; j < 4; j++) if (four[i].price === four[j].price) four[j] = Object.assign({}, four[j], { price: four[j].price + 1 });
-    let order = [];
-    paint(`${hdr()}<div class="title">📊 Rank the Items</div><div class="sub">Tap them from CHEAPEST to MOST EXPENSIVE.</div><div class="rank" id="rk"></div><div id="ansArea"></div>`);
-    const drawR = () => { $("rk").innerHTML = four.map((it, i) => `<button type="button" data-i="${i}">${order.includes(i) ? `<span class="o">${order.indexOf(i) + 1}</span>` : ""}${esc(it.name)}</button>`).join(""); $("rk").querySelectorAll("button").forEach(b => b.onclick = () => { const i = +b.dataset.i; if (order.includes(i)) order = order.filter(x => x !== i); else order.push(i); drawR(); if (order.length === 4) $("lockR").disabled = false; else $("lockR").disabled = true; }); };
-    $("ansArea").innerHTML = `<div class="row"><button class="go" id="lockR" type="button" disabled>Lock In My Order</button><button class="go ghost sm" id="hintR" type="button">💡 Hint</button></div>`;
-    drawR();
-    $("hintR").onclick = () => { const c = four.slice().sort((a, b) => a.price - b.price)[0]; say(HOST, `💡 Hint: the cheapest one is ${c.name}.`, t, { nowait: true }); $("hintR").disabled = true; };
-    await say(HOST, "Rank these four prizes from cheapest to most expensive!", t);
-    await waitFor(t, r => { $("lockR").onclick = r; });
-    const correct = four.map((_, i) => i).sort((a, b) => four[a].price - four[b].price);
-    const ok = correct.every((v, i) => order[i] === v);
-    ok ? fx.fanfare() : fx.buzz();
-    $("rk").innerHTML = correct.map((i, n) => `<button type="button" disabled><span class="o">${n + 1}</span>${esc(four[i].name)}<br><b style="color:#ffd166">${price(four[i].price)}</b></button>`).join("");
-    $("ansArea").innerHTML = `<div class="row">${learnBtn(four.map(x => x.name).join(", "), correct.map(i => four[i].name + " " + price(four[i].price)).join(", "), "Comparing prices in " + eraName + " prices")}<button class="go" id="nextBtn" type="button">Continue ▶</button></div>`;
-    await say(HOST, ok ? "Perfect order! You win all four!" : "Not quite. Here's the right order.", t, { nowait: true });
-    await waitFor(t, r => { $("nextBtn").onclick = r; });
-    return ok ? four.reduce((s, x) => s + x.price, 0) : 0;
-  }
-  // climber: guess the price before the climber reaches the top
-  const it = next(), tol = S.age === "teen" ? 0.15 : 0.1, steps = 7;
-  let step = 0, win = false;
-  const drawC = (msg) => paint(`${hdr()}<div class="title">🧗 The Climber</div><div class="sub">Guess within ${Math.round(tol * 100)}% of the price before the climber reaches the top!</div><div class="panel" style="text-align:center"><div class="big">${esc(it.name)}</div><div class="sub">${esc(it.desc)}</div></div><div class="mount">${Array.from({ length: steps }, (_, i) => `<i class="${i < step ? "on" : ""}" style="height:${20 + i * 13}px"></i>`).join("")}</div>${msg ? `<div class="big">${msg}</div>` : ""}<div id="ansArea"></div>`);
-  drawC();
-  await say(HOST, `This is the Climber. ${it.name}. Guess the price! I'll tell you higher or lower.`, t);
-  while (step < steps && !win) {
-    const a = await getAnswer(t, { label: "Your guess in dollars:", type: "num", hint: it.hint, btn: "Guess" });
-    const g = Number(a.text.replace(/[^0-9.]/g, ""));
-    if (!(g > 0)) continue;
-    if (Math.abs(g - it.price) <= it.price * tol) { win = true; break; }
-    step++; fx.tick();
-    drawC(g < it.price ? "⬆️ Higher!" : "⬇️ Lower!");
-    await say(HOST, g < it.price ? "Higher!" : "Lower!", t, { min: 500 });
-  }
-  win ? fx.fanfare() : fx.sad();
-  drawC(win ? "🎉 You got it!" : "The climber reached the top!");
-  $("ansArea").innerHTML = `<div class="row"><span class="tag">Real price: ${price(it.price)}</span></div><div class="row">${learnBtn(it.name, price(it.price), "Price in " + eraName + " prices")}<button class="go" id="nextBtn" type="button">Continue ▶</button></div>`;
-  await say(HOST, win ? `Yes! The price is ${price(it.price)}. You win!` : `The price was ${price(it.price)}.`, t, { nowait: true });
-  await waitFor(t, r => { $("nextBtn").onclick = r; });
-  return win ? it.price : 0;
-}
-
 // ===================== CH 11 · The Money Ladder =====================
 const LADDER = [100, 200, 300, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 125000, 250000, 500000, 1000000];
 PLAY.ladder = async (t, gi) => {
@@ -2122,6 +1987,140 @@ PLAY.ladder = async (t, gi) => {
   fx.fanfare();
   endCard(t, "💰 PRETEND MILLIONAIRE! 💰", ["You answered all 15 questions!", "You won <b>$1,000,000</b> in pretend money!"]);
   await say(HOST, "You did it! All fifteen questions! You're a pretend millionaire!", t);
+};
+
+// ===================== CH 10 · Match & Reveal (Concentration-style) =====================
+const PRIZES = [["🚲", "A shiny new bike", 300], ["🎸", "An electric guitar", 450], ["⛺", "A camping trip", 800], ["🎮", "A game console", 400], ["🛶", "A canoe", 650], ["🎨", "An art studio kit", 150], ["🏖️", "A beach vacation", 2500], ["📚", "A year of books", 200], ["🛼", "Roller skates", 90], ["🎟️", "Amusement park passes", 350], ["🔭", "A telescope", 500], ["🧳", "A weekend getaway", 1200], ["🍕", "Pizza for a year", 600], ["🏀", "A basketball hoop", 250], ["🎹", "A keyboard piano", 350], ["🛴", "A scooter", 180]];
+function rebusHtml(pz) {
+  return pz.pieces.map(x => x.kind === "plus" ? '<span class="rop">+</span>' : x.kind === "minus" ? '<span class="rop">−</span>' : x.kind === "letters" ? `<span class="rlt">${esc(x.value)}</span>` : `<span class="rpic">${esc(x.value)}</span>`).join("");
+}
+PLAY.conc = async (t, gi) => {
+  const opp = cast(gi, ["Gigi Gadget"], ["🤓"])[0];
+  opp.rival = true;
+  const d = await loadRound(t, "conc");
+  remember("conc", d.puzzles.map(p => p.answer));
+  const ROUNDS = Math.min(2, d.puzzles.length);
+  const totals = [0, 0];
+  for (let rd = 0; rd < ROUNDS; rd++) {
+    const pz = d.puzzles[rd];
+    // 20 cards: 7 prize pairs, a Take pair, a Forfeit pair, and 2 Wild Cards
+    const prizes = shuffle(PRIZES).slice(0, 7);
+    let cards = [];
+    prizes.forEach((p, i) => { cards.push({ k: "p" + i, prize: p }, { k: "p" + i, prize: p }); });
+    cards.push({ k: "take" }, { k: "take" }, { k: "forf" }, { k: "forf" }, { k: "wild" }, { k: "wild" });
+    cards = shuffle(cards);
+    const gone = Array(20).fill(false);
+    const racks = [[], []];
+    const memory = new Map(); // what the AI contestant remembers seeing
+    let turn = practice() ? 0 : rd % 2, solved = -1, flipped = [];
+    const face = c => c.k === "take" ? "🫳<br><b>TAKE</b>" : c.k === "forf" ? "🙈<br><b>FORFEIT</b>" : c.k === "wild" ? "🃏<br><b>WILD</b>" : `${c.prize[0]}<br><small>${esc(c.prize[1])}</small>`;
+    const rackHtml = i => racks[i].length ? racks[i].map(p => `<span title="${esc(p[1])}">${p[0]}</span>`).join("") : '<span class="note">no prizes yet</span>';
+    const players = () => practice() ? [{ name: "You", emoji: "⭐", me: true, score: racks[0].length, fmt: v => v + (v === 1 ? " prize" : " prizes") }] : [{ name: "You", emoji: "⭐", me: true, score: racks[0].length, fmt: v => v + (v === 1 ? " prize" : " prizes") }, { name: opp.name, emoji: opp.emoji, score: racks[1].length, fmt: v => v + (v === 1 ? " prize" : " prizes") }];
+    const draw = () => {
+      paint(`${sb(players(), practice() ? 0 : turn)}<div class="row"><span class="chip">Puzzle ${rd + 1} of ${ROUNDS} · ${esc(pz.category)}</span></div>
+      <div class="cboard"><div class="rebus">${rebusHtml(pz)}</div><div class="ctiles">${cards.map((c, i) => gone[i] ? '<div class="ct off"></div>' : `<button type="button" class="ct ${flipped.includes(i) ? "up" : ""}" data-i="${i}">${flipped.includes(i) ? face(c) : i + 1}</button>`).join("")}</div></div>
+      <div class="racks"><div><b>Your prizes:</b> ${rackHtml(0)}</div>${practice() ? "" : `<div><b>${esc(opp.name)}'s prizes:</b> ${rackHtml(1)}</div>`}</div><div id="ansArea"></div>`);
+    };
+    const shownFrac = () => gone.filter(Boolean).length / 20;
+    const twinOf = i => cards.findIndex((c, j) => j !== i && !gone[j] && c.k === cards[i].k);
+    const resolve = async (who, a, b) => {
+      // returns true when the turn continues (a match)
+      const A = cards[a], B = cards[b];
+      let match = false, kind = null, extra = -1;
+      if (A.k === "wild" && B.k === "wild") { match = true; kind = "wild2"; }
+      else if (A.k === "wild" || B.k === "wild") { const real = A.k === "wild" ? b : a; extra = twinOf(real); if (extra === (A.k === "wild" ? a : b)) extra = -1; match = true; kind = cards[real].k; }
+      else if (A.k === B.k) { match = true; kind = A.k; }
+      if (!match) { fx.buzz(); return false; }
+      fx.ding();
+      gone[a] = gone[b] = true; if (extra >= 0) gone[extra] = true;
+      [a, b, extra].forEach(i => memory.delete(i));
+      const me = racks[who], them = racks[1 - who];
+      const name = who === 0 ? "You" : opp.name;
+      if (kind === "take") {
+        if (practice()) { const p = pickOne(PRIZES); me.push(p); await say(HOST, `Take! You get a bonus prize from the vault: ${p[1]}!`, t); }
+        else if (them.length) { const p = them.splice(Math.floor(Math.random() * them.length), 1)[0]; me.push(p); await say(who ? opp : HOST, who ? `Take! I'll take your ${p[1]}.` : `Take! You take ${opp.name}'s ${p[1]}!`, t); }
+        else await say(HOST, "Take! But there's nothing to take yet.", t);
+      } else if (kind === "forf") {
+        if (me.length) { const p = me.splice(Math.floor(Math.random() * me.length), 1)[0]; fx.sad(); await say(HOST, `Forfeit! ${name} ${who ? "gives" : "give"} up the ${p[1]}.`, t); }
+        else await say(HOST, "Forfeit! Luckily there's nothing to give up.", t);
+      } else if (kind === "wild2") { await say(HOST, "Two Wild Cards! Free match, and part of the puzzle is revealed.", t); }
+      else { const p = cards[a].k === kind ? cards[a].prize : cards[b].prize; me.push(p); await say(HOST, `It's a match! ${name} ${who ? "wins" : "win"} ${p[1]}${extra >= 0 ? ", thanks to the Wild Card" : ""}!`, t); }
+      return true;
+    };
+    draw();
+    await say(HOST, `Puzzle ${rd + 1}. Behind the numbers is a picture puzzle in the category ${pz.category}. ${practice() ? "Find the matches and solve it!" : turn === 0 ? "You go first!" : opp.name + " goes first."}`, t);
+    let guard = 0;
+    while (solved < 0 && guard++ < 200) {
+      if (gone.every(Boolean)) break;
+      if (turn === 0) {
+        draw();
+        $("ansArea").innerHTML = `<div class="sub">Pick two numbers.</div><div class="row"><button class="go ghost sm" id="solveBtn" type="button">🧩 Solve the Puzzle</button><button class="go ghost sm" id="hintBtn2" type="button">💡 Hint</button></div>`;
+        const pick = () => waitFor(t, r => {
+          view().querySelectorAll(".ct[data-i]").forEach(b => { if (!flipped.includes(+b.dataset.i)) b.onclick = () => r({ i: +b.dataset.i }); });
+          $("solveBtn").onclick = () => r({ solve: true });
+          $("hintBtn2").onclick = () => r({ hint: true });
+        });
+        const a1 = await pick();
+        if (a1.hint) { fx.reveal(); if (hintCost() && racks[0].length) { const p = racks[0].pop(); await say(HOST, `Hint: ${pz.hint}. That hint cost you the ${p[1]}.`, t); } else await say(HOST, "Hint: " + pz.hint, t); continue; }
+        if (a1.solve) {
+          const a = await getAnswer(t, { label: "Solve the puzzle:", btn: "Solve It", pass: "Never mind" });
+          if (a.pass) continue;
+          if (await isRight(t, a.text, pz.answer, pz.aliases, "Rebus puzzle")) { solved = 0; break; }
+          fx.buzz(); await say(HOST, "That's not it!", t, { min: 700 });
+          if (!practice()) turn = 1;
+          continue;
+        }
+        flipped = [a1.i]; memory.set(a1.i, cards[a1.i].k); fx.tick(); draw();
+        $("ansArea").innerHTML = `<div class="sub">Now pick a second number.</div>`;
+        const a2 = await waitFor(t, r => view().querySelectorAll(".ct[data-i]").forEach(b => { if (+b.dataset.i !== a1.i) b.onclick = () => r({ i: +b.dataset.i }); }));
+        flipped = [a1.i, a2.i]; memory.set(a2.i, cards[a2.i].k); fx.tick(); draw();
+        await wait(900, t);
+        const cont = await resolve(0, a1.i, a2.i);
+        flipped = []; draw();
+        if (!cont && !practice()) turn = 1;
+        if (cont && shownFrac() > 0.15) {
+          $("ansArea").innerHTML = `<div class="row"><button class="go" id="trySolve" type="button">🧩 Solve the Puzzle</button><button class="go ghost" id="keepGo" type="button">Keep Matching ▶</button></div>`;
+          const ch = await waitFor(t, r => { $("trySolve").onclick = () => r(1); $("keepGo").onclick = () => r(0); });
+          if (ch) {
+            const a = await getAnswer(t, { label: "Solve the puzzle:", btn: "Solve It", hint: pz.hint });
+            if (await isRight(t, a.text, pz.answer, pz.aliases, "Rebus puzzle")) { solved = 0; break; }
+            fx.buzz(); await say(HOST, "Not quite!", t, { min: 700 });
+            if (!practice()) turn = 1;
+          }
+        }
+      } else {
+        // the AI contestant: uses what it remembers (and sometimes forgets)
+        for (const k of [...memory.keys()]) if (Math.random() < 0.12) memory.delete(k);
+        const f = shownFrac();
+        if (f >= 0.45 && Math.random() < f) { await say(opp, `I'd like to solve: ${pz.answer}!`, t); solved = 1; break; }
+        const open = cards.map((c, i) => gone[i] ? -1 : i).filter(i => i >= 0);
+        let a = -1, b = -1;
+        const known = [...memory.entries()].filter(([i]) => !gone[i]);
+        for (let x = 0; x < known.length && a < 0; x++) for (let y = x + 1; y < known.length; y++) if (known[x][1] === known[y][1] && known[x][1] !== "forf") { a = known[x][0]; b = known[y][0]; break; }
+        if (a < 0) {
+          const unknown = open.filter(i => !memory.has(i));
+          a = unknown.length ? pickOne(unknown) : pickOne(open);
+          const mate = known.find(([i, k]) => i !== a && k === cards[a].k && k !== "forf");
+          b = mate ? mate[0] : pickOne(open.filter(i => i !== a && !memory.has(i)).concat(open.filter(i => i !== a)).slice(0, 20));
+        }
+        flipped = [a, b]; memory.set(a, cards[a].k); memory.set(b, cards[b].k); draw();
+        await say(opp, `Number ${a + 1} and number ${b + 1}.`, t, { min: 600 });
+        await wait(practice() ? 900 : 500, t);
+        const cont = await resolve(1, a, b);
+        flipped = []; draw();
+        if (!cont) turn = 0;
+      }
+    }
+    gone.fill(true); draw();
+    const winner = solved < 0 ? -1 : solved;
+    if (winner === 0) { fx.fanfare(); totals[0] += racks[0].reduce((s, p) => s + p[2], 0); }
+    else if (winner === 1) { fx.sad(); totals[1] += racks[1].reduce((s, p) => s + p[2], 0); }
+    $("ansArea").innerHTML = `<div class="panel" style="text-align:center"><div class="big">${winner === 0 ? "🎉 You solved it!" : winner === 1 ? `${esc(opp.name)} solved it!` : "The board is clear!"}</div><div class="q">The answer: <b style="color:var(--gc)">${esc(pz.answer)}</b></div><div class="sub">${esc(pz.reading || "")}</div>${winner === 0 ? `<div class="sub">You keep your prizes: ${racks[0].map(p => p[0]).join(" ") || "none"}</div>` : ""}</div>
+      <div class="row">${learnBtn(pz.answer, pz.answer, "Picture puzzle answer, category " + pz.category + ". Sounds out as: " + (pz.reading || ""))}<button class="go" id="nextBtn" type="button">${rd < ROUNDS - 1 ? "Next Puzzle ▶" : "Final Results ▶"}</button></div>`;
+    await say(HOST, `${winner === 0 ? "You solved it!" : winner === 1 ? opp.name + " solved it." : ""} The answer is ${pz.answer}.`, t, { nowait: true });
+    await waitFor(t, r => { $("nextBtn").onclick = r; });
+  }
+  endCard(t, practice() ? "That's the show!" : totals[0] >= totals[1] ? "🏆 You win Match & Reveal!" : `${esc(opp.name)} wins this time!`, [practice() ? `Your prize total: <b>${money(totals[0])}</b> (pretend money)` : `Prize totals: You <b>${money(totals[0])}</b> · ${esc(opp.name)} <b>${money(totals[1])}</b>`, "Only the player who solves the puzzle keeps their prizes, just like the classic show."]);
 };
 
 // ---------- start on the channel guide (quiet until the player picks something) ----------
