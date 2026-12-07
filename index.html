@@ -1,0 +1,2130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<script>
+/* ===== LearnWow add-on: mic stays on until you send + Erase / Clear under each box ===== */
+(function(){
+  /* ---------- 1. MIC STAYS ON ---------- */
+  var Native = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var active = [];
+  var starter = null;
+  var isAndroid = /Android/i.test(navigator.userAgent);
+  function mkRes(t, fin, c){ var r = [{ transcript: t, confidence: c || 0.9 }]; r.isFinal = fin; r.item = function(i){ return this[i]; }; return r; }
+  function spaced(list){ for (var i = 1; i < list.length; i++) { var t = list[i][0].transcript; if (t && !/^\s/.test(t)) list[i] = mkRes(" " + t, list[i].isFinal, list[i][0].confidence); } return list; }
+  function LWRec(){
+    this._et = document.createElement("span");
+    this.lang = ""; this.continuous = false; this.interimResults = false; this.maxAlternatives = 1; this.grammars = null;
+    var ev = ["result","end","error","start","audiostart","audioend","soundstart","soundend","speechstart","speechend","nomatch"];
+    for (var i = 0; i < ev.length; i++) this["on" + ev[i]] = null;
+    this._on = false;
+  }
+  LWRec.prototype.addEventListener = function(t, f, o){ this._et.addEventListener(t, f, o); };
+  LWRec.prototype.removeEventListener = function(t, f, o){ this._et.removeEventListener(t, f, o); };
+  LWRec.prototype.dispatchEvent = function(e){ return this._et.dispatchEvent(e); };
+  LWRec.prototype._emit = function(type, props){
+    var e = new Event(type);
+    if (props) for (var k in props) { try { Object.defineProperty(e, k, { value: props[k] }); } catch(x){} }
+    var h = this["on" + type];
+    if (typeof h === "function") { try { h.call(this, e); } catch(x){ setTimeout(function(){ throw x; }); } }
+    this._et.dispatchEvent(e);
+  };
+  LWRec.prototype.start = function(){
+    if (this._on) throw new Error("Already listening");
+    this._on = true; this._stopping = false; this._muted = false; this._fatal = false;
+    this._done = []; this._cur = []; this._t0 = Date.now();
+    this._starter = (starter && Date.now() - starter.t < 1500) ? starter.el : null;
+    active.push(this);
+    try { this._seg(true); }
+    catch(e){ this._on = false; active.splice(active.indexOf(this), 1); throw e; }
+  };
+  LWRec.prototype._seg = function(first){
+    var self = this, n = new Native();
+    this._n = n;
+    n.lang = this.lang || "en-US";
+    n.continuous = !isAndroid;
+    n.interimResults = !!this.interimResults;
+    n.maxAlternatives = this.maxAlternatives || 1;
+    if (first) {
+      n.onstart = function(){ if (self._n === n) self._emit("start"); };
+      n.onaudiostart = function(){ if (self._n === n) self._emit("audiostart"); };
+    }
+    n.onresult = function(e){
+      if (self._n !== n || self._muted) return;
+      var cur = [];
+      for (var i = 0; i < e.results.length; i++) { var r = e.results[i]; cur.push(mkRes(r[0].transcript, r.isFinal, r[0].confidence)); }
+      self._cur = cur;
+      self._emit("result", { results: spaced(self._done.concat(cur)), resultIndex: self._done.length + (e.resultIndex || 0), emma: null, interpretation: null });
+    };
+    n.onerror = function(e){
+      if (self._n !== n) return;
+      var err = e.error;
+      if (err === "no-speech" || err === "aborted") return;   // quiet pause: just keep listening
+      self._fatal = true;
+      self._emit("error", { error: err, message: e.message || "" });
+    };
+    n.onend = function(){
+      if (self._n !== n) return;
+      for (var i = 0; i < self._cur.length; i++) { var r = self._cur[i]; if (r[0].transcript.trim()) self._done.push(mkRes(r[0].transcript, true, r[0].confidence)); }
+      self._cur = [];
+      if (!self._stopping && !self._fatal && !document.hidden && Date.now() - self._t0 < 300000) {
+        setTimeout(function(){
+          if (self._stopping || !self._on) return self._finish();
+          try { self._seg(false); } catch(x){ self._finish(); }
+        }, 60);
+        return;
+      }
+      self._finish();
+    };
+    n.start();
+  };
+  LWRec.prototype._finish = function(){
+    if (!this._on) return;
+    this._on = false; this._n = null;
+    var i = active.indexOf(this); if (i >= 0) active.splice(i, 1);
+    this._emit("end");
+  };
+  LWRec.prototype.stop = function(){
+    if (!this._on) return;
+    var self = this; this._stopping = true;
+    try { if (this._n) this._n.stop(); else this._finish(); } catch(e){ this._finish(); }
+    setTimeout(function(){ self._finish(); }, 2500);
+  };
+  LWRec.prototype.abort = function(){
+    if (!this._on) return;
+    var self = this; this._stopping = true; this._muted = true;
+    try { if (this._n) this._n.abort(); } catch(e){}
+    setTimeout(function(){ self._finish(); }, 800);
+  };
+  if (Native) { window.SpeechRecognition = LWRec; window.webkitSpeechRecognition = LWRec; }
+
+  function micLike(el, r){
+    if (r._starter && (r._starter === el || r._starter.contains(el) || el.contains(r._starter))) return true;
+    var s = (el.id || "") + " " + (typeof el.className === "string" ? el.className : "") + " " + (el.getAttribute("aria-label") || "") + " " + (el.textContent || "");
+    return /mic|🎤|👂|⏹|■/i.test(s);
+  }
+  // Clicking Ask / Send / Go (or any other button) turns the mic off; the mic button itself still toggles it.
+  document.addEventListener("click", function(e){
+    var b = e.target && e.target.closest && e.target.closest("button, [role=button], a, input[type=submit], input[type=button], .btn");
+    if (!b) return;
+    if (!active.length) { starter = { el: b, t: Date.now() }; return; }
+    active.slice().forEach(function(r){ if (!micLike(b, r)) r.abort(); });
+  }, true);
+  document.addEventListener("keydown", function(e){
+    if (e.key !== "Enter" || !active.length) return;
+    var t = e.target;
+    if (t && (t.tagName === "INPUT" || (t.tagName === "TEXTAREA" && !e.shiftKey))) active.slice().forEach(function(r){ r.abort(); });
+  }, true);
+  document.addEventListener("visibilitychange", function(){ if (document.hidden) active.slice().forEach(function(r){ r.stop(); }); });
+
+  /* ---------- 2. ERASE / CLEAR UNDER EACH BOX ---------- */
+  var FIELD = "textarea, input:not([type]), input[type=text], input[type=search], input[type=email], input[type=url], input[type=tel]";
+  var css = ".lw-eb-bar{display:flex!important;gap:8px!important;flex-wrap:wrap!important;margin:6px 0 2px!important;padding:0!important;width:auto!important;background:none!important;border:0!important;box-shadow:none!important}" +
+    ".lw-eb-bar.lw-eb-off{display:none!important}" +
+    ".lw-eb-bar.lw-eb-full{flex:0 0 100%!important;grid-column:1/-1!important;max-width:100%!important}" +
+    ".lw-eb-bar button.lw-eb{all:unset;box-sizing:border-box!important;display:inline-flex!important;align-items:center!important;gap:5px!important;min-height:30px!important;padding:4px 13px!important;border-radius:999px!important;border:1px solid rgba(128,128,128,.55)!important;background:rgba(128,128,128,.14)!important;color:inherit!important;font-family:inherit!important;font-size:13px!important;font-weight:600!important;line-height:1.2!important;cursor:pointer!important;opacity:.9!important;-webkit-tap-highlight-color:transparent!important;user-select:none!important;-webkit-user-select:none!important;width:auto!important;height:auto!important;margin:0!important;text-transform:none!important;letter-spacing:normal!important}" +
+    ".lw-eb-bar button.lw-eb:hover{opacity:1!important;background:rgba(128,128,128,.24)!important}" +
+    ".lw-eb-bar button.lw-eb:active{transform:scale(.96)!important}";
+  var bars = [];
+  function saveSel(f){ try { f._lwSel = { s: f.selectionStart, e: f.selectionEnd, v: f.value }; } catch(x){} }
+  function visible(el){ return !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length); }
+  function rowBox(el){
+    var cs = getComputedStyle(el);
+    if (/grid/.test(cs.display)) return cs.gridTemplateColumns.trim().split(/\s+/).length > 1;
+    return /flex/.test(cs.display) && !/column/.test(cs.flexDirection);
+  }
+  function fire(f){
+    try { f.dispatchEvent(new Event("input", { bubbles: true })); } catch(x){}
+    try { f.dispatchEvent(new Event("change", { bubbles: true })); } catch(x){}
+  }
+  function pickTarget(bar){
+    var list = bar._targets.filter(function(f){ return f.isConnected; });
+    var best = null;
+    list.forEach(function(f){ if (f._lwTouched && (!best || f._lwTouched > best._lwTouched)) best = f; });
+    if (best) return best;
+    for (var i = list.length - 1; i >= 0; i--) if (list[i].value) return list[i];
+    return list[0];
+  }
+  function eraseWord(f){
+    if (f.readOnly || f.disabled) return;
+    var v = f.value, s, e, sel = f._lwSel;
+    if (sel && sel.v === v && sel.s != null) { s = Math.min(sel.s, v.length); e = Math.min(sel.e, v.length); }
+    else { s = e = v.length; }
+    if (s === e) {
+      var p = s, a = p, b = p;
+      while (a > 0 && !/\s/.test(v[a - 1])) a--;
+      while (b < v.length && !/\s/.test(v[b])) b++;
+      if (a === b) {                       // cursor sits in a space: take the word before it
+        b = p; while (b > 0 && /\s/.test(v[b - 1])) b--;
+        a = b; while (a > 0 && !/\s/.test(v[a - 1])) a--;
+        if (a === b) return;
+      }
+      s = a; e = b;
+    }
+    var left = v.slice(0, s), right = v.slice(e);
+    if (/\s$/.test(left) && /^\s/.test(right)) right = right.replace(/^[ \t]+/, "");
+    else if (!left.trim()) right = right.replace(/^[ \t]+/, "");
+    if (!right.trim()) left = left.replace(/[ \t]+$/, "");
+    f.value = left + right;
+    var pos = left.length;
+    try { if (document.activeElement === f) f.setSelectionRange(pos, pos); } catch(x){}
+    f._lwSel = { s: pos, e: pos, v: f.value };
+    fire(f);
+  }
+  function clearField(f){
+    if (f.readOnly || f.disabled) return;
+    f.value = ""; f._lwSel = { s: 0, e: 0, v: "" };
+    fire(f);
+  }
+  function makeBar(anchor){
+    var bar = document.createElement("div");
+    bar.className = "lw-eb-bar"; bar.setAttribute("data-lw-eb", "1"); bar._targets = [];
+    bar.innerHTML = '<button type="button" class="lw-eb" data-act="erase" aria-label="Erase the word you picked, or the last word">⌫ Erase</button><button type="button" class="lw-eb" data-act="clear" aria-label="Clear the whole box">✕ Clear</button>';
+    bar.addEventListener("mousedown", function(e){ e.preventDefault(); });
+    bar.addEventListener("click", function(e){
+      var b = e.target.closest("button.lw-eb"); if (!b) return;
+      e.preventDefault();
+      var f = pickTarget(bar); if (!f) return;
+      if (b.getAttribute("data-act") === "clear") clearField(f); else eraseWord(f);
+    });
+    anchor.parentNode.insertBefore(bar, anchor.nextSibling);
+    if (anchor.parentElement && rowBox(anchor.parentElement)) bar.classList.add("lw-eb-full");
+    bar._anchor = anchor;
+    bars.push(bar);
+    return bar;
+  }
+  var waiting = [];
+  function sideBySide(node, parent){
+    var r = node.getBoundingClientRect();
+    if (!r.height) return false;
+    for (var i = 0; i < parent.children.length; i++) {
+      var c = parent.children[i];
+      if (c === node || c.hasAttribute("data-lw-eb")) continue;
+      var cr = c.getBoundingClientRect();
+      if (!cr.width || !cr.height) continue;
+      if (Math.min(r.bottom, cr.bottom) - Math.max(r.top, cr.top) > Math.min(r.height, cr.height) * 0.5) return true;
+    }
+    return false;
+  }
+  function attach(f){
+    if (f._lwEb || f.closest("[data-lw-eb]") || f.closest("[data-no-erase]")) return;
+    if (f.type === "hidden" || !f.parentNode) return;
+    var ml = parseInt(f.getAttribute("maxlength"), 10);
+    if (ml && ml <= 4) return;                 // puzzle squares and tiny answer cells stay clean
+    f._lwEb = true;
+    ["select", "keyup", "mouseup", "touchend", "focus", "input"].forEach(function(ev){
+      f.addEventListener(ev, function(){ f._lwTouched = Date.now(); setTimeout(function(){ saveSel(f); }, 0); });
+    });
+    f.addEventListener("blur", function(){ saveSel(f); });
+    waiting.push(f);
+  }
+  function place(f){
+    var anchor = f, up = 0;
+    while (up < 3 && anchor.parentElement && anchor.parentElement !== document.body && rowBox(anchor.parentElement) && sideBySide(anchor, anchor.parentElement)) { anchor = anchor.parentElement; up++; }
+    var bar = null;
+    for (var i = 0; i < bars.length; i++) if (bars[i]._anchor === anchor && bars[i].isConnected) { bar = bars[i]; break; }
+    if (!bar) bar = makeBar(anchor);
+    bar._targets.push(f);
+  }
+  function scan(root){
+    if (!root || !root.querySelectorAll) return;
+    if (root.matches && root.matches(FIELD)) attach(root);
+    var list = root.querySelectorAll(FIELD);
+    for (var i = 0; i < list.length; i++) attach(list[i]);
+  }
+  function sync(){
+    for (var w = waiting.length - 1; w >= 0; w--) {
+      var f = waiting[w];
+      if (!f.isConnected) { waiting.splice(w, 1); continue; }
+      if (visible(f)) { waiting.splice(w, 1); if (f.offsetWidth >= 70) place(f); }
+    }
+    for (var i = bars.length - 1; i >= 0; i--) {
+      var bar = bars[i], live = bar._targets.filter(function(f){ return f.isConnected; });
+      if (!live.length || !bar.isConnected) { if (bar.parentNode) bar.parentNode.removeChild(bar); bars.splice(i, 1); continue; }
+      var show = live.some(function(f){ return visible(f) && !f.readOnly && !f.disabled; });
+      bar.classList.toggle("lw-eb-off", !show);
+    }
+  }
+  function init(){
+    var st = document.createElement("style"); st.textContent = css; document.head.appendChild(st);
+    scan(document.body); sync();
+    var pending = false;
+    new MutationObserver(function(muts){
+      var hit = false;
+      for (var i = 0; i < muts.length && !hit; i++) for (var j = 0; j < muts[i].addedNodes.length; j++) { var n = muts[i].addedNodes[j]; if (n.nodeType === 1 && !n.hasAttribute("data-lw-eb")) { hit = true; break; } }
+      if (!hit || pending) return;
+      pending = true;
+      requestAnimationFrame(function(){ pending = false; scan(document.body); sync(); });
+    }).observe(document.body, { childList: true, subtree: true });
+    setInterval(sync, 600);
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
+})();
+</script>
+<!-- LearnWow member pass (do not remove): gets the member pass from nusparklearnwow.com and shows the Join screen when a visitor runs out of tries -->
+<script>
+(function () {
+  if (window.__lwgate) return; window.__lwgate = 1;
+  var JOIN = "https://nusparklearnwow.com/join/", LOGIN = "https://nusparklearnwow.com/membership-login/";
+  var LW = { pass: null, vid: "" };
+  try { LW.vid = localStorage.getItem("lw_vid") || ""; if (!LW.vid) { LW.vid = (Date.now().toString(36) + Math.random().toString(36).slice(2, 12)); localStorage.setItem("lw_vid", LW.vid); } }
+  catch (e) { LW.vid = "s" + Math.random().toString(36).slice(2, 12); }
+  var okHost = /(^|\.)(nusparklearnwow|nusparkpublishing|nusparkmarketing)\.com$/;
+  // Ask the website page for the member pass. This tool can load before the page's own script is listening,
+  // so it keeps asking until the page answers (and asks again right before a request if it still has no answer).
+  var answered = false, waiters = [];
+  function askPass() { try { window.parent.postMessage({ type: "lw-pass-request" }, "*"); } catch (x) {} }
+  var ready = new Promise(function (done) {
+    if (window.parent === window) { answered = true; return done(); }
+    var fin = false, end = function () { if (!fin) { fin = true; done(); } };
+    window.addEventListener("message", function (e) {
+      var d = e.data; if (!d || d.type !== "lw-pass") return;
+      try { if (!okHost.test(new URL(e.origin).hostname)) return; } catch (x) { return; }
+      LW.pass = d.pass || null; answered = true;
+      if (d.vid && /^[a-z0-9]{6,40}$/i.test(d.vid)) LW.vid = "w" + d.vid;
+      end(); waiters.splice(0).forEach(function (w) { w(); });
+    });
+    askPass();
+    [400, 1000, 2000, 3500, 6000, 10000].forEach(function (ms) { setTimeout(function () { if (!answered) askPass(); }, ms); });
+    setTimeout(end, 3000);
+  });
+  function passReady() {
+    if (answered || window.parent === window) return Promise.resolve();
+    askPass();
+    return new Promise(function (done) { waiters.push(done); setTimeout(done, 2000); });
+  }
+
+  var lastAct = 0;
+  ["pointerdown", "keydown", "touchstart"].forEach(function (ev) { window.addEventListener(ev, function (e) { if (e.isTrusted) lastAct = Date.now(); }, true); });
+
+  var shown = false;
+  function show(j) {
+    if (shown) return; shown = true;
+    var reason = j && j.lwgate;
+    var title = reason === "budget" ? "You've reached this month's limit" : reason === "preview" ? "This is a members feature" : "You've used your tries";
+    var text = reason === "budget"
+      ? "Your membership has hit its monthly usage limit. It resets at the start of next month. Questions? Contact us at nusparklearnwow.com/support."
+      : "Join LearnWow to unlock all 50+ experiences. 7-day trial, then $29.99/month. Cancel anytime.";
+    var box = document.createElement("div");
+    box.setAttribute("style", "position:fixed;inset:0;z-index:2147483647;background:rgba(10,25,60,.72);display:flex;align-items:center;justify-content:center;padding:20px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif");
+    var btn = "display:inline-block;margin:6px;padding:14px 28px;border-radius:40px;font-weight:800;font-size:17px;text-decoration:none;";
+    box.innerHTML =
+      '<div style="background:#123166;color:#fff;max-width:440px;width:100%;border-radius:22px;padding:30px 26px;text-align:center;box-shadow:0 20px 50px rgba(0,0,0,.35)">' +
+      '<div style="font-size:40px;line-height:1;color:#F2B33D">&#10022;</div>' +
+      '<div style="font-size:24px;font-weight:800;margin:10px 0 8px">' + title + '</div>' +
+      '<div style="font-size:16px;line-height:1.5;opacity:.92;margin-bottom:18px">' + text + '</div>' +
+      (reason === "budget" ? "" : '<a target="_top" href="' + JOIN + '" style="' + btn + 'background:#F2B33D;color:#123166">Join Now</a>') +
+      '<a target="_top" href="' + LOGIN + '" style="' + btn + 'background:transparent;color:#fff;border:2px solid rgba(255,255,255,.6)">Member Log In</a>' +
+      '<div><button type="button" style="margin-top:10px;background:none;border:0;color:#cfd8ef;font-size:14px;cursor:pointer;text-decoration:underline">Keep looking around</button></div>' +
+      "</div>";
+    box.querySelector("button").onclick = function () { box.remove(); shown = false; };
+    (document.body || document.documentElement).appendChild(box);
+  }
+
+  // Tries left: a small note for visitors ("3 of 8 tries left"), plus a friendly heads-up on the last one.
+  var nudged = false;
+  function tries(left, total) {
+    if (!(left >= 0)) return;
+    var el = document.getElementById("lwTries");
+    if (!el) {
+      el = document.createElement("div"); el.id = "lwTries";
+      el.setAttribute("style", "position:fixed;left:12px;bottom:12px;z-index:2147483646;background:#123166;color:#fff;border:2px solid #F2B33D;border-radius:999px;padding:7px 12px 7px 14px;font:600 13px system-ui,-apple-system,Segoe UI,Roboto,sans-serif;box-shadow:0 6px 18px rgba(0,0,0,.3);display:flex;gap:8px;align-items:center");
+      (document.body || document.documentElement).appendChild(el);
+    }
+    el.innerHTML = '<span>&#10022; ' + left + (total ? ' of ' + total : '') + ' tr' + (left === 1 ? 'y' : 'ies') + ' left</span><a target="_top" href="' + JOIN + '" style="color:#F2B33D;font-weight:800;text-decoration:none">Join</a><button type="button" aria-label="Hide" style="background:none;border:0;color:#cfd8ef;font-size:15px;cursor:pointer;padding:0 0 0 2px">&times;</button>';
+    el.querySelector("button").onclick = function () { el.remove(); };
+    if (left === 1 && !nudged) {
+      nudged = true;
+      var n = document.createElement("div");
+      n.setAttribute("style", "position:fixed;left:12px;bottom:58px;z-index:2147483646;max-width:300px;background:#fff;color:#123166;border-radius:14px;padding:12px 14px;font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;box-shadow:0 10px 26px rgba(0,0,0,.3);border-top:4px solid #F2B33D");
+      n.innerHTML = '<b>One try left!</b><br>Members get every one of the 50+ experiences, with no limits. Start with a 7-day trial and cancel anytime.<div style="margin-top:8px"><a target="_top" href="' + JOIN + '" style="background:#F2B33D;color:#123166;font-weight:800;padding:7px 14px;border-radius:999px;text-decoration:none">See membership</a> <button type="button" style="background:none;border:0;color:#123166;text-decoration:underline;cursor:pointer;font-size:13px">Got it</button></div>';
+      n.querySelector("button").onclick = function () { n.remove(); };
+      (document.body || document.documentElement).appendChild(n);
+      setTimeout(function () { if (n.parentNode) n.remove(); }, 15000);
+    }
+  }
+
+  var of = window.fetch && window.fetch.bind(window);
+  if (!of) return;
+  window.fetch = function (input, init) {
+    var url = typeof input === "string" ? input : (input && input.url) || String(input || "");
+    var u; try { u = new URL(url, location.href); } catch (e) { return of(input, init); }
+    if (u.origin !== location.origin || u.pathname.indexOf("/api/") !== 0) return of(input, init);
+    var act = Date.now() - lastAct < 30000;
+    return ready.then(passReady).then(function () {
+      var o = {}; if (init) for (var k in init) o[k] = init[k];
+      var hd = new Headers(o.headers || (typeof input !== "string" && input && input.headers) || undefined);
+      if (LW.pass) hd.set("x-lw-pass", LW.pass);
+      hd.set("x-lw-vid", LW.vid);
+      if (act) hd.set("x-lw-act", "1");
+      o.headers = hd;
+      return of(input, o);
+    }).then(function (r) {
+      if (r.status === 402) r.clone().json().then(function (j) { if (j && j.lwgate) show(j); }).catch(function () {});
+      try { var tl = r.headers.get("x-lw-left"); if (tl !== null && r.status !== 402) tries(parseInt(tl, 10), parseInt(r.headers.get("x-lw-total") || "0", 10)); } catch (e) {}
+      return r;
+    });
+  };
+})();
+</script>
+
+
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Classic Game Shows</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Righteous&family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+<style>
+:root{--navy:#0b1530;--navy2:#15244d;--navy3:#1d3166;--gold:#f2b33d;--orange:#f26b3a;--cream:#fff6e3;--teal:#2ec4b6;--pink:#ff5d8f;--ink:#0b1530;--gc:#f2b33d}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{font-family:"Nunito",system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:var(--cream);background:#2a1d14;
+  background-image:radial-gradient(circle at 20% 10%,rgba(242,179,61,.10),transparent 40%),repeating-linear-gradient(90deg,#3a2818 0 22px,#33231a 22px 44px);min-height:100vh}
+button{font-family:inherit;cursor:pointer}
+.hide{display:none!important}
+.wrap{max-width:1080px;margin:0 auto;padding:16px 14px 30px}
+/* marquee title */
+.marquee{position:relative;text-align:center;padding:16px 18px 14px;border-radius:18px;background:linear-gradient(180deg,#c2361a,#8e1f10);box-shadow:0 8px 24px rgba(0,0,0,.4),inset 0 0 0 4px #ffd27a;margin-bottom:14px}
+.marquee:before{content:"";position:absolute;inset:6px;border-radius:13px;pointer-events:none;background-image:radial-gradient(circle,#fff6c9 0 3px,rgba(255,220,120,.5) 4px,transparent 6px);background-size:22px 22px;background-position:0 0;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude;padding:9px;animation:bulbs 1.2s steps(2) infinite}
+@keyframes bulbs{50%{background-position:11px 0}}
+.marquee h1{margin:0;font-family:"Righteous",cursive;font-size:clamp(30px,5.4vw,52px);letter-spacing:1px;color:#ffe9a8;text-shadow:0 3px 0 #6b1408,0 0 18px rgba(255,210,120,.6)}
+.marquee p{margin:4px 0 0;font-weight:700;color:#ffe2c2;font-size:clamp(14px,2.2vw,17px)}
+/* banner */
+.banner{display:grid;grid-template-columns:repeat(6,1fr);gap:8px;margin-bottom:14px}
+.bt{position:relative;aspect-ratio:4/3;border-radius:12px;overflow:hidden;background:linear-gradient(160deg,var(--navy3),var(--navy));border:2px solid rgba(242,179,61,.5);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.bt .e{font-size:clamp(22px,4vw,36px)}
+.bt .l{font-family:"Righteous",cursive;font-size:clamp(10px,1.6vw,14px);color:var(--gold)}
+.bt img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+/* settings */
+.settings{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:center;margin-bottom:14px;background:rgba(11,21,48,.75);border-radius:14px;padding:10px 12px}
+.set{display:flex;align-items:center;gap:6px;font-weight:800;font-size:14px}
+.seg{display:inline-flex;background:var(--navy);border-radius:999px;padding:3px;border:1px solid rgba(255,255,255,.15)}
+.seg button{border:0;background:none;color:#cfd8ef;font-weight:800;font-size:13px;padding:6px 12px;border-radius:999px}
+.seg button.on{background:var(--gold);color:var(--ink)}
+/* the TV: just the screen and its outline */
+.tv{position:relative;border-radius:46px/40px;padding:18px;background:linear-gradient(145deg,#4a4a4a,#1b1b1b 45%,#2f2f2f);box-shadow:0 18px 40px rgba(0,0,0,.55),inset 0 2px 0 rgba(255,255,255,.25),inset 0 -3px 0 rgba(0,0,0,.6)}
+.screen{position:relative;min-height:600px;border-radius:38px/32px;overflow:hidden;background:radial-gradient(ellipse at center,#1d3166 0%,#0e1a3a 60%,#070d20 100%);box-shadow:inset 0 0 70px rgba(0,0,0,.85),inset 0 0 0 3px #000;color:var(--cream)}
+.screen .scan{position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(0,0,0,.07) 0 2px,transparent 2px 4px);z-index:5}
+.screen .glass{position:absolute;inset:0;pointer-events:none;z-index:6;background:radial-gradient(ellipse at 30% 12%,rgba(255,255,255,.13),transparent 45%),radial-gradient(ellipse at center,transparent 60%,rgba(0,0,0,.45) 100%)}
+#static{position:absolute;inset:0;width:100%;height:100%;z-index:8;pointer-events:none;opacity:0;transition:opacity .12s}
+#static.on{opacity:1}
+.chbug{position:absolute;top:14px;right:22px;z-index:7;font-family:"Righteous",cursive;color:#8cff9a;font-size:20px;text-shadow:0 0 8px #3cff5a;opacity:0;transition:opacity .4s;pointer-events:none}
+.chbug.on{opacity:1}
+.inner{position:relative;z-index:2;padding:22px 26px 26px;display:flex;flex-direction:column;gap:12px;min-height:600px}
+/* who's talking */
+.say{display:flex;gap:10px;align-items:flex-start;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.12);border-left:5px solid var(--gc);border-radius:14px;padding:10px 12px;min-height:58px;cursor:pointer}
+.say .av{flex:0 0 40px;height:40px;border-radius:50%;background:var(--navy3);display:flex;align-items:center;justify-content:center;font-size:22px;border:2px solid var(--gc)}
+.say .nm{font-family:"Righteous",cursive;color:var(--gc);font-size:14px;letter-spacing:.5px}
+.say .tx{font-size:17px;line-height:1.4}
+.say.talk .av{animation:bob .5s ease-in-out infinite alternate}
+@keyframes bob{to{transform:translateY(-3px) scale(1.05)}}
+#view{flex:1;display:flex;flex-direction:column;gap:12px}
+/* common pieces */
+.title{font-family:"Righteous",cursive;color:var(--gc);font-size:clamp(24px,4vw,38px);text-align:center;margin:4px 0;text-shadow:0 3px 0 rgba(0,0,0,.4)}
+.sub{text-align:center;color:#d9e2f7;font-size:15px}
+.panel{background:rgba(11,21,48,.7);border:1px solid rgba(255,255,255,.14);border-radius:16px;padding:14px}
+.row{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;align-items:center}
+.go{border:0;border-radius:999px;background:var(--gc);color:var(--ink);font-weight:900;font-size:17px;padding:12px 24px;box-shadow:0 4px 0 rgba(0,0,0,.35)}
+.go:active{transform:translateY(2px);box-shadow:0 2px 0 rgba(0,0,0,.35)}
+.go:disabled{opacity:.45;cursor:default}
+.go.ghost{background:transparent;color:var(--cream);border:2px solid rgba(255,255,255,.45);box-shadow:none}
+.go.sm{font-size:14px;padding:8px 16px}
+.chip{display:inline-block;border-radius:999px;background:rgba(255,255,255,.1);padding:4px 12px;font-weight:800;font-size:13px}
+.big{font-family:"Righteous",cursive;font-size:clamp(22px,3.6vw,32px);text-align:center;line-height:1.25}
+.q{font-size:clamp(18px,2.6vw,23px);line-height:1.4;text-align:center;font-weight:700}
+.ans{display:flex;flex-direction:column;gap:6px;align-items:stretch;max-width:620px;margin:0 auto;width:100%}
+.ans label{font-weight:800;font-size:14px;color:#cfd8ef}
+.ans .line{display:flex;gap:8px}
+.ans input{flex:1;min-width:0;font:700 18px "Nunito",sans-serif;padding:12px 14px;border-radius:12px;border:2px solid var(--gc);background:#fffdf6;color:var(--ink)}
+.ans .mic{flex:0 0 auto;border:0;border-radius:12px;background:var(--navy3);color:#fff;font-size:20px;padding:0 14px}
+.ans .mic.live{background:var(--orange);animation:pulse 1s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 6px rgba(242,107,58,.35)}}
+.ans .btns{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px}
+.ex{font-size:13px;color:#aebbd8;text-align:center}
+.timer{font-family:"Righteous",cursive;font-size:26px;color:#fff;background:#000;border:2px solid var(--gc);border-radius:12px;padding:2px 14px;min-width:70px;text-align:center}
+.timer.low{color:#ff6b6b;border-color:#ff6b6b}
+.sb{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+.sb .p{background:rgba(0,0,0,.4);border:2px solid rgba(255,255,255,.15);border-radius:12px;padding:6px 12px;text-align:center;min-width:110px}
+.sb .p.me{border-color:var(--gc)}
+.sb .p.turn{box-shadow:0 0 0 3px var(--gc)}
+.sb .p .n{font-size:13px;font-weight:800;color:#cfd8ef}
+.sb .p .v{font-family:"Righteous",cursive;font-size:22px;color:var(--gc)}
+.learn{border:0;border-radius:999px;background:linear-gradient(90deg,#06d6a0,#2ec4b6);color:#05232a;font-weight:900;font-size:14px;padding:8px 16px}
+.note{font-size:12px;color:#aebbd8;text-align:center;font-style:italic}
+.ok{color:#5dffa0}.bad{color:#ff7b7b}
+/* guide */
+.guide{display:grid;grid-template-columns:repeat(5,1fr);gap:12px}
+.tile{border:0;border-radius:16px;padding:12px 8px;background:linear-gradient(170deg,var(--c),rgba(0,0,0,.45));color:#fff;text-align:center;box-shadow:0 5px 0 rgba(0,0,0,.4);display:flex;flex-direction:column;align-items:center;gap:4px;min-height:132px;justify-content:center}
+.tile:hover{transform:translateY(-2px)}
+.tile .c{font-family:"Righteous",cursive;font-size:12px;opacity:.85}
+.tile .e{font-size:34px}
+.tile .n{font-family:"Righteous",cursive;font-size:15px;line-height:1.15}
+.tile .t{font-size:12px;opacity:.9;line-height:1.25}
+/* stand by */
+.standby{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;border-radius:16px;overflow:hidden;min-height:420px;position:relative}
+.bars{position:absolute;inset:0;display:flex}
+.bars i{flex:1}
+.standby .card{position:relative;background:#000;border:3px solid #fff;padding:14px 26px;font-family:"Righteous",cursive;font-size:clamp(20px,3.4vw,30px);text-align:center;color:#fff}
+.standby .card small{display:block;font-family:"Nunito",sans-serif;font-size:15px;margin-top:4px}
+/* controls strip under the screen */
+.strip{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-top:12px;background:rgba(11,21,48,.85);border-radius:16px;padding:10px 14px}
+.dialbox{display:flex;align-items:center;gap:10px}
+.dial{width:62px;height:62px;border-radius:50%;border:0;background:radial-gradient(circle at 35% 30%,#7d6a55,#3b2e22 70%);box-shadow:0 4px 0 #1c140d,inset 0 2px 3px rgba(255,255,255,.3);position:relative;transition:transform .35s cubic-bezier(.3,1.6,.6,1)}
+.dial:after{content:"";position:absolute;left:50%;top:6px;width:6px;height:20px;margin-left:-3px;border-radius:3px;background:var(--gold)}
+.chlabel{font-family:"Righteous",cursive;font-size:16px;color:var(--gold);min-width:150px}
+.chlabel small{display:block;font-family:"Nunito",sans-serif;color:#cfd8ef;font-size:12px}
+.arrow{border:0;background:var(--navy3);color:#fff;border-radius:10px;font-size:18px;padding:8px 12px}
+.ctrls{display:flex;flex-wrap:wrap;gap:6px}
+.pill{border:1px solid rgba(255,255,255,.25);background:var(--navy2);color:#fff;border-radius:999px;padding:8px 14px;font-weight:800;font-size:14px}
+.pill:hover{background:var(--navy3)}
+.cover{position:absolute;inset:0;z-index:9;background:rgba(5,10,25,.88);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:20px}
+.foot{margin-top:14px;text-align:center;font-size:12px;color:#d6c3ae;opacity:.85}
+/* learn more */
+.modal{position:fixed;inset:0;z-index:50;background:rgba(5,10,25,.8);display:flex;align-items:center;justify-content:center;padding:16px}
+.mcard{background:#fffaf0;color:var(--ink);max-width:640px;width:100%;max-height:88vh;overflow:auto;border-radius:20px;padding:22px 22px 18px;border:4px solid var(--teal)}
+.mcard h3{font-family:"Righteous",cursive;margin:0 0 8px;font-size:26px;color:#0a6c63}
+.mcard h4{margin:14px 0 6px;font-size:16px;color:#c2361a;text-transform:uppercase;letter-spacing:.5px}
+.mcard p{margin:0 0 10px;line-height:1.55;font-size:16px}
+.mcard ol{margin:0;padding-left:22px}
+.mcard li{margin-bottom:6px;line-height:1.45}
+/* games */
+.grid6{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.card{background:linear-gradient(170deg,var(--navy3),var(--navy));border:2px solid rgba(255,255,255,.15);border-radius:14px;padding:10px;text-align:center;min-height:96px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.card .e{font-size:24px}
+.card .nm{font-size:12px;font-weight:800;color:#cfd8ef}
+.card .a{font-family:"Righteous",cursive;font-size:19px;color:#fff}
+.card .qp{font-size:12px;color:#aebbd8;font-style:italic}
+.card.hit{border-color:#5dffa0;box-shadow:0 0 14px rgba(93,255,160,.5)}
+.card.flip{animation:flip .5s}
+@keyframes flip{0%{transform:rotateY(90deg)}100%{transform:rotateY(0)}}
+.blank{display:inline-block;min-width:90px;border-bottom:3px solid var(--gc)}
+/* puzzle board */
+.board{display:flex;flex-direction:column;gap:5px;align-items:center;padding:12px;background:#0a3d2a;border-radius:14px;border:3px solid #1b7a52}
+.brow{display:flex;gap:4px;justify-content:center}
+.tl{width:clamp(22px,4.6vw,40px);height:clamp(30px,6vw,52px);display:flex;align-items:center;justify-content:center;font-family:"Righteous",cursive;font-size:clamp(16px,3.4vw,28px);border-radius:5px;background:#f4f8ff;color:#111;border:2px solid #9fb4d8}
+.tl.sp{background:transparent;border-color:transparent}
+.tl.hid{background:#3fbf7f;color:transparent;border-color:#2a8f5c}
+.tl.punct{background:#f4f8ff}
+.tl.new{animation:lit .6s}
+@keyframes lit{0%{background:#5be0ff}100%{background:#f4f8ff}}
+.letters{display:flex;flex-wrap:wrap;gap:5px;justify-content:center}
+.letters button{width:38px;height:40px;border:0;border-radius:8px;font-family:"Righteous",cursive;font-size:18px;background:#fffdf6;color:var(--ink)}
+.letters button.v{background:#ffe08a}
+.letters button:disabled{opacity:.2}
+canvas.wheel{display:block;margin:0 auto;max-width:100%}
+.wheelwrap{position:relative;display:flex;justify-content:center}
+.wheelwrap .ptr{position:absolute;top:-4px;left:50%;margin-left:-14px;width:0;height:0;border-left:14px solid transparent;border-right:14px solid transparent;border-top:26px solid #fff;filter:drop-shadow(0 2px 2px #000);z-index:2}
+/* answer board (6x5) */
+.jb{display:grid;grid-template-columns:repeat(6,1fr);gap:5px}
+.jb .h{background:#0a1d8f;border-radius:6px;font-family:"Righteous",cursive;font-size:clamp(9px,1.5vw,14px);display:flex;align-items:center;justify-content:center;text-align:center;padding:6px 3px;min-height:52px;color:#fff;text-transform:uppercase}
+.jb button{border:0;background:#0a1d8f;color:#ffd166;font-family:"Righteous",cursive;font-size:clamp(14px,2.6vw,24px);border-radius:6px;min-height:44px}
+.jb button:disabled{background:#071358;color:transparent}
+.clueview{background:#0a1d8f;border-radius:14px;padding:26px 18px;text-align:center;font-family:"Righteous",cursive;font-size:clamp(18px,3vw,28px);color:#fff;text-transform:uppercase;line-height:1.35;min-height:160px;display:flex;align-items:center;justify-content:center}
+/* tic-tac-truth */
+.ttt{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:560px;margin:0 auto;width:100%}
+.ttt button{position:relative;border:3px solid #6b4bd8;border-radius:12px;background:linear-gradient(170deg,#2b1f63,#120c33);color:#fff;min-height:96px;padding:6px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+.ttt button .e{font-size:28px}
+.ttt button .nm{font-size:12px;font-weight:800}
+.ttt button .mk{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-family:"Righteous",cursive;font-size:62px;text-shadow:0 0 12px currentColor}
+.ttt button .mk.x{color:#ff5d8f}.ttt button .mk.o{color:#5be0ff}
+.ttt button:disabled{cursor:default}
+/* survey board */
+.fb{display:grid;grid-template-columns:1fr 1fr;gap:6px;max-width:640px;margin:0 auto;width:100%}
+.fb div{background:linear-gradient(180deg,#1a47b8,#0b2a78);border:2px solid #ffd166;border-radius:8px;min-height:44px;display:flex;align-items:center;justify-content:space-between;padding:4px 12px;font-weight:900;font-size:16px}
+.fb div.hid{justify-content:center;color:#ffd166;font-family:"Righteous",cursive;font-size:20px}
+.fb div .pt{background:#ffd166;color:#0b2a78;border-radius:6px;padding:2px 8px;font-family:"Righteous",cursive}
+.strikes{font-size:34px;color:#ff3b3b;text-align:center;letter-spacing:6px;min-height:40px;font-weight:900}
+/* ladder */
+.lad{display:grid;grid-template-columns:1fr 210px;gap:12px}
+.rungs{display:flex;flex-direction:column-reverse;gap:2px;font-family:"Righteous",cursive;font-size:14px}
+.rungs div{padding:3px 10px;border-radius:6px;color:#cfd8ef;display:flex;justify-content:space-between}
+.rungs div.safe{color:#fff}
+.rungs div.now{background:var(--gc);color:var(--ink)}
+.rungs div.done{color:#6c7aa0}
+.opts{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.opt{border:2px solid #8fb2ff;background:linear-gradient(180deg,#14275a,#0a1638);color:#fff;border-radius:999px;padding:12px 16px;font-weight:800;font-size:16px;text-align:left}
+.opt b{color:var(--gold);margin-right:6px}
+.opt.sel{background:#f28c28;border-color:#ffd8a8;color:#000}
+.opt.right{background:#21a35a;border-color:#a8ffcd}
+.opt.wrong{background:#b3261e}
+.opt.gone{visibility:hidden}
+.poll{display:flex;gap:14px;justify-content:center;align-items:flex-end;height:150px}
+.poll div{width:44px;background:var(--gc);border-radius:6px 6px 0 0;position:relative;transition:height 1.2s}
+.poll div span{position:absolute;top:-22px;left:0;right:0;text-align:center;font-weight:900;font-size:13px}
+.poll div em{position:absolute;bottom:-22px;left:0;right:0;text-align:center;font-style:normal;font-weight:900}
+/* price */
+.tag{display:inline-block;background:#ffd166;color:#4a2a00;font-family:"Righteous",cursive;font-size:22px;padding:6px 16px;border-radius:8px;transform:rotate(-2deg);box-shadow:0 3px 0 rgba(0,0,0,.35)}
+.bids{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+.bids .b{background:#000;border:2px solid #ffd166;border-radius:10px;padding:6px 10px;text-align:center;min-width:100px}
+.bids .b .n{font-size:12px;color:#cfd8ef;font-weight:800}
+.bids .b .v{font-family:"Righteous",cursive;color:#ffd166;font-size:20px}
+.bids .b.win{background:#21a35a}
+.mount{display:flex;align-items:flex-end;gap:2px;height:110px;justify-content:center}
+.mount i{width:26px;background:#7b5a3a;border-radius:3px 3px 0 0}
+.mount i.on{background:#ffd166}
+.rank{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.rank button{border:2px solid #ffd166;border-radius:12px;background:var(--navy2);color:#fff;padding:10px 6px;font-weight:800;min-height:80px}
+.rank button .o{display:block;font-family:"Righteous",cursive;color:#ffd166;font-size:22px}
+@media (max-width:760px){
+  .wrap{padding:10px 8px 24px}
+  .banner{grid-template-columns:repeat(3,1fr)}
+  .tv{padding:7px;border-radius:24px/20px}
+  .screen{border-radius:18px/15px;min-height:520px}
+  .inner{padding:14px 12px 18px;min-height:520px}
+  .guide{grid-template-columns:repeat(2,1fr)}
+  .grid6{grid-template-columns:repeat(2,1fr)}
+  .lad{grid-template-columns:1fr}
+  .rungs{font-size:12px;display:grid;grid-template-columns:repeat(5,1fr);flex-direction:row}
+  .rungs div{justify-content:center;padding:3px 2px}
+  .rungs div span:first-child{display:none}
+  .opts{grid-template-columns:1fr}
+  .fb{grid-template-columns:1fr}
+  .rank{grid-template-columns:repeat(2,1fr)}
+  .strip{justify-content:center}
+  .jb .h{min-height:46px;font-size:8px;padding:3px 1px}
+  .say .tx{font-size:16px}
+}
+
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="marquee">
+    <h1>Classic Game Shows</h1>
+    <p>Ten classic TV-style games. You're the contestant. Mr. Paul is your host.</p>
+  </header>
+
+  <!-- banner: drop banner1g.jpg to banner6g.jpg into the repo to replace the drawn tiles -->
+  <div class="banner" id="banner"></div>
+
+  <div class="settings">
+    <div class="set">Who's playing? <span class="seg" id="ageSeg"><button type="button" data-v="teen">Ages 10–17</button><button type="button" data-v="adult" class="on">Adults</button></span></div>
+    <div class="set">🔊 Voices <span class="seg" id="voiceSeg"><button type="button" data-v="1" class="on">On</button><button type="button" data-v="0">Off (all text)</button></span></div>
+    <div class="set">🎵 Sounds <span class="seg" id="soundSeg"><button type="button" data-v="1" class="on">On</button><button type="button" data-v="0">Off</button></span></div>
+    <div class="set">🎤 Mic <span class="seg" id="micSeg"><button type="button" data-v="1" class="on">On</button><button type="button" data-v="0">Off</button></span></div>
+  </div>
+
+  <div class="tv">
+    <div class="screen" id="screen">
+      <div class="inner">
+        <div class="say" id="say" title="Tap to skip"><div class="av" id="sayAv">🎩</div><div><div class="nm" id="sayNm">MR. PAUL, YOUR HOST</div><div class="tx" id="sayTx">Welcome to Classic Game Shows! Turn the dial or pick a channel to start.</div></div></div>
+        <div id="view"></div>
+      </div>
+      <div class="scan"></div><div class="glass"></div>
+      <div class="chbug" id="chbug">CH 2</div>
+      <canvas id="static" width="320" height="240"></canvas>
+      <div class="cover hide" id="pauseCover"><div class="big">Paused</div><div>We'll be right back. Your game is right where you left it.</div><button class="go" id="resumeBtn" type="button">▶ Continue</button></div>
+      <div class="cover hide" id="closedCover"><div class="big">📺 TV Off</div><div>Your show is waiting for you.</div><div class="row"><button class="go" id="reopenBtn" type="button">Turn It Back On</button><button class="go ghost" id="closedHome" type="button">⌂ Back to Start</button></div></div>
+    </div>
+  </div>
+
+  <div class="strip">
+    <div class="dialbox">
+      <button class="arrow" id="chDown" type="button" aria-label="Channel down">◀</button>
+      <button class="dial" id="dial" type="button" aria-label="Turn the dial to the next channel"></button>
+      <button class="arrow" id="chUp" type="button" aria-label="Channel up">▶</button>
+      <div class="chlabel" id="chLabel">CHANNEL GUIDE<small>Turn the dial to change shows</small></div>
+    </div>
+    <div class="ctrls">
+      <button class="pill" id="stopBtn" type="button">⏹ Stop</button>
+      <button class="pill" id="pauseBtn" type="button">⏸ Pause</button>
+      <button class="pill" id="restartBtn" type="button">↺ Restart</button>
+      <button class="pill" id="closeBtn" type="button">✕ Close</button>
+      <button class="pill" id="homeBtn" type="button">⌂ Back to Start</button>
+    </div>
+  </div>
+
+  <div class="foot">Inspired by classic TV game shows. Not affiliated with any TV show or network. Celebrities and contestants are made-up AI characters. Questions are written by AI and can occasionally be wrong.</div>
+</div>
+
+<div class="modal hide" id="learnModal"><div class="mcard" id="learnCard"></div></div>
+
+<script>
+// ===================== Classic Game Shows — core =====================
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const rnd = (a, b) => a + Math.random() * (b - a);
+const ri = (a, b) => Math.floor(rnd(a, b + 1));
+const pickOne = a => a[Math.floor(Math.random() * a.length)];
+const shuffle = a => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const money = n => "$" + Math.round(n).toLocaleString("en-US");
+const price = n => n < 20 ? "$" + Number(n).toFixed(2) : "$" + Math.round(n).toLocaleString("en-US");
+const STOP = { stop: true };
+
+const S = { age: "adult", voice: true, sound: true, mic: true, ch: 0, tok: 0, paused: false, pend: [], timers: [], avoid: {}, game: null };
+
+// ---------- the 10 channels ----------
+const G = [
+  { id: "blank", ch: 2, name: "Fill in the Blank", emoji: "✏️", color: "#ff5d8f", tag: "Match the celebrity panel's answers",
+    rules: "Here's how it works. I read a funny sentence with a blank in it. You fill in the blank, then our six celebrity panelists show their answers. Every star who matches you earns you a point. Finish with the Audience Match bonus!" },
+  { id: "pyramid", ch: 3, name: "The Pyramid Climb", emoji: "🔺", color: "#f2b33d", tag: "Guess the words from your star partner's clues",
+    rules: "Your star partner gives you clues, and you guess the words. Six words per category, against the clock. Then climb to the top in the Winner's Circle, where you guess the category from a list of things." },
+  { id: "password", ch: 4, name: "One Word Clue", emoji: "🔑", color: "#2ec4b6", tag: "Guess the secret word from one-word clues",
+    rules: "Your partner gives you one-word clues to a secret word. Each word starts at 10 points and drops a point with every clue, and the other team gets a turn when you miss. Then it's the 60-second Lightning Round!" },
+  { id: "wheel", ch: 5, name: "Spin & Solve", emoji: "🎡", color: "#9b7bff", tag: "Spin, call letters, solve the puzzle",
+    rules: "Spin the wheel and call a consonant. You win that amount for every time the letter shows up. Vowels cost 250 dollars. Watch out for Bankrupt and Lose a Turn. Solve the puzzle to bank your money!" },
+  { id: "board", ch: 6, name: "Answer to the Question", emoji: "🟦", color: "#4f8bff", tag: "The answers are on the board. You give the question!",
+    rules: "Pick a category and a dollar amount. I read the answer, and you respond with the question, like 'What is Mars?' Answer before time runs out or the other players jump in. Watch for the hidden Double Up, and it all ends with the Final Question." },
+  { id: "squares", ch: 7, name: "Tic-Tac-Truth", emoji: "⭕", color: "#ff9f1c", tag: "Agree or disagree with the stars",
+    rules: "Nine stars sit in a giant tic-tac-toe board. Pick a star, I ask a question, and the star answers. Sometimes they tell the truth, sometimes they bluff! Agree or disagree. Judge right and you win the square. Three in a row, or five squares, wins." },
+  { id: "feud", ch: 8, name: "What Most People Said", emoji: "📋", color: "#e63946", tag: "Guess the most popular answers",
+    rules: "We asked, well, we estimated, what 100 people would say. Guess the answers on the board. Three strikes and the other family can steal. Win the game and play the Quick Round for the big prize!" },
+  { id: "truth", ch: 9, name: "Who's the Real One?", emoji: "🕵️", color: "#06d6a0", tag: "Three people, one true story. Spot the real one!",
+    rules: "Three challengers all claim to be the same real person from history. Only one is telling the truth. Listen to the panel, ask your own questions, then vote for the real one!" },
+  { id: "price", ch: 10, name: "Closest Without Going Over", emoji: "🏷️", color: "#ffd166", tag: "Guess the prices. Then vs. now!",
+    rules: "Bid on prizes. The closest bid without going over wins! Win your bid and you play a pricing game. Then spin the big wheel and bid on the Final Showcase. Pick an era first, and prices match that year." },
+  { id: "ladder", ch: 11, name: "The Money Ladder", emoji: "💰", color: "#b388ff", tag: "15 questions to a pretend million",
+    rules: "Fifteen questions climb the money ladder to one million pretend dollars. Reach $1,000 and $32,000 and that money is safe. You have three lifelines: 50:50, Ask the Audience, and Phone a Friend. You can walk away any time." }
+];
+const NAMES = ["Dottie Flash", "Professor Pemberton", "Rex Rocket", "Lulu Starlight", "Chuck Barnaby", "Gigi Gadget", "Marvin Moonbeam", "Tina Tempo", "Buzz Hollister", "Penny Sparks", "Duke Dazzle", "Rosie Ruffles", "Sammy Swing", "Coco Bellamy", "Hank Hightower", "Vera Velvet", "Ziggy Jones", "Millie Marquee"];
+const FACES = ["💃", "🧐", "🤠", "👑", "😎", "🤓", "🌙", "🎶", "🚀", "✨", "🎩", "🎀", "🎷", "🌸", "🏈", "🌹", "⚡", "🎬"];
+// Each game gets its own voices from the cast pool (rotating), so every show sounds different.
+function cast(gi, names, faces) {
+  return names.map((n, i) => ({ name: n, emoji: faces[i] || "🙂", vk: "p" + ((gi * 5 + i * 3) % 17), bi: gi * 3 + i }));
+}
+const HOST = { name: "MR. PAUL, YOUR HOST", emoji: "🎩", vk: "host", bi: 0, host: true };
+const YOU = { name: "YOU", emoji: "⭐", me: true };
+
+// ---------- running, stopping, pausing ----------
+function newTok() {
+  S.tok++;
+  S.pend.splice(0).forEach(r => r(STOP));
+  stopVoice();
+  S.timers.splice(0).forEach(t => clearInterval(t));
+  return S.tok;
+}
+const alive = t => t === S.tok;
+function check(t) { if (!alive(t)) throw STOP; }
+async function wait(ms, t) { let el = 0; while (el < ms) { check(t); await sleep(100); if (!S.paused) el += 100; } check(t); }
+function waitFor(t, setup) {
+  return new Promise((res, rej) => {
+    if (!alive(t)) return rej(STOP);
+    const r = () => rej(STOP);
+    S.pend.push(r);
+    setup(v => { const i = S.pend.indexOf(r); if (i >= 0) S.pend.splice(i, 1); res(v); });
+  });
+}
+function run(fn) { return Promise.resolve().then(fn).catch(e => { if (e !== STOP) { console.error(e); } }); }
+// countdown that respects Pause
+function timer(t, secs, el, onEnd) {
+  let left = secs * 10, stopped = false;
+  const paint = () => { if (el) { el.textContent = Math.ceil(left / 10); el.classList.toggle("low", left <= 50); } };
+  paint();
+  const id = setInterval(() => {
+    if (!alive(t) || stopped) return clearInterval(id);
+    if (S.paused || timer.hold) return;
+    left--; paint();
+    if (left % 10 === 0 && left <= 50 && left > 0) fx.beep();
+    if (left <= 0) { clearInterval(id); stopped = true; onEnd && onEnd(); }
+  }, 100);
+  S.timers.push(id);
+  return { stop() { stopped = true; clearInterval(id); }, left: () => left / 10, add(s) { left += s * 10; paint(); } };
+}
+
+// ---------- server ----------
+async function post(path, body, ms) {
+  const ctl = new AbortController();
+  const tm = setTimeout(() => ctl.abort(), ms || 90000);
+  try {
+    const r = await fetch(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: ctl.signal });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { const e = new Error(j.message || "error " + r.status); e.status = r.status; e.lw = !!j.lwgate; throw e; }
+    return j;
+  } finally { clearTimeout(tm); }
+}
+const api = (part, body, ms) => post("/api/shows", Object.assign({ part, age: S.age }, body), ms);
+
+// ---------- sounds (made right in the browser) ----------
+let AC = null;
+function ac() { if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; } } if (AC && AC.state === "suspended") AC.resume(); return AC; }
+function tone(f, dur, type, vol, delay) {
+  const a = ac(); if (!a || !S.sound) return;
+  const o = a.createOscillator(), g = a.createGain(), t0 = a.currentTime + (delay || 0);
+  o.type = type || "sine"; o.frequency.value = f;
+  g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(vol || 0.18, t0 + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  o.connect(g); g.connect(a.destination); o.start(t0); o.stop(t0 + dur + 0.05);
+}
+function noise(dur, vol, filt, delay) {
+  const a = ac(); if (!a || !S.sound) return;
+  const len = Math.floor(a.sampleRate * dur), buf = a.createBuffer(1, len, a.sampleRate), d = buf.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1);
+  const s = a.createBufferSource(), g = a.createGain(), t0 = a.currentTime + (delay || 0);
+  s.buffer = buf;
+  let node = s;
+  if (filt) { const f = a.createBiquadFilter(); f.type = filt.type; f.frequency.value = filt.f; f.Q.value = filt.q || 1; s.connect(f); node = f; }
+  g.gain.setValueAtTime(vol || 0.1, t0); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  node.connect(g); g.connect(a.destination); s.start(t0);
+}
+const fx = {
+  ding() { tone(988, 0.18, "sine", 0.2); tone(1319, 0.35, "sine", 0.16, 0.12); },
+  buzz() { tone(110, 0.55, "sawtooth", 0.12); tone(116, 0.55, "square", 0.06); },
+  tick() { tone(2200, 0.025, "square", 0.04); },
+  beep() { tone(740, 0.09, "square", 0.06); },
+  applause() { for (let i = 0; i < 10; i++) noise(0.5, 0.05, { type: "bandpass", f: rnd(1200, 3000), q: 0.8 }, i * 0.12); },
+  fanfare() { [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.28, "triangle", 0.16, i * 0.13)); tone(1047, 0.7, "triangle", 0.14, 0.55); },
+  sad() { [392, 370, 349, 330].forEach((f, i) => tone(f, 0.35, "triangle", 0.12, i * 0.3)); },
+  static() { noise(0.45, 0.12, { type: "highpass", f: 900 }); },
+  reveal() { tone(660, 0.12, "triangle", 0.14); tone(880, 0.2, "triangle", 0.14, 0.1); }
+};
+
+// ---------- voices ----------
+// Voices on: Mr. Paul and each cast member speak (ElevenLabs, same voices as the other Learn...Wow! tools).
+// If those voices aren't set up, the browser's own voices are used. Voices off: everything is text only.
+let curAudio = null, curDone = null, elevenOff = false;
+const vcache = new Map();
+function fetchVoice(vk, text) {
+  const k = vk + "|" + text;
+  if (!vcache.has(k)) {
+    vcache.set(k, post("/api/speak", { text, voice: vk }, 25000).then(d => d && d.audio ? d.audio : null).catch(e => { if (e.status === 501) elevenOff = true; vcache.delete(k); return null; }));
+    if (vcache.size > 200) vcache.delete(vcache.keys().next().value);
+  }
+  return vcache.get(k);
+}
+const cleanSpeech = s => String(s).replace(/<[^>]+>/g, "").replace(/_{2,}/g, " blank ").replace(/\s+/g, " ").trim();
+function pre(who, text) { if (S.voice && !elevenOff && who && who.vk) fetchVoice(who.vk, cleanSpeech(text)); }
+function stopVoice() {
+  try { if (curAudio) { curAudio.pause(); curAudio.src = ""; } } catch (e) {}
+  try { speechSynthesis.cancel(); } catch (e) {}
+  curAudio = null;
+  if (curDone) { const d = curDone; curDone = null; d(); }
+}
+function playB64(b64, t) {
+  return new Promise(res => {
+    const a = new Audio("data:audio/mpeg;base64," + b64);
+    let fin = false, el = 0;
+    const end = () => { if (fin) return; fin = true; clearInterval(guard); if (curDone === end) { curDone = null; curAudio = null; } res(); };
+    curAudio = a; curDone = end;
+    a.onended = end; a.onerror = end;
+    const guard = setInterval(() => { if (!S.paused) el += 250; if (el > 45000 || (a.duration && el > a.duration * 1000 + 3000)) { try { a.pause(); } catch (e) {} end(); } }, 250);
+    if (!S.paused) a.play().catch(end);
+  });
+}
+let bVoices = [];
+function loadBV() { try { bVoices = speechSynthesis.getVoices().filter(v => /^en/i.test(v.lang)); } catch (e) {} }
+if ("speechSynthesis" in window) { loadBV(); speechSynthesis.onvoiceschanged = loadBV; }
+function browserSay(text, who) {
+  return new Promise(res => {
+    if (!("speechSynthesis" in window)) return res();
+    let fin = false, el = 0;
+    const end = () => { if (fin) return; fin = true; clearInterval(guard); if (curDone === end) curDone = null; res(); };
+    const u = new SpeechSynthesisUtterance(text);
+    if (bVoices.length) u.voice = bVoices[(who.bi || 0) % bVoices.length];
+    u.rate = who.host ? 1.0 : 1.05; u.pitch = who.host ? 1 : 0.9 + ((who.bi || 0) % 5) * 0.08;
+    curDone = end;
+    u.onend = u.onerror = end;
+    // safety net: some browsers never report the end of a line, so the game never gets stuck
+    const limit = 2500 + text.length * 95;
+    const guard = setInterval(() => { if (!S.paused) el += 200; if (el > limit) { try { speechSynthesis.cancel(); } catch (e) {} end(); } }, 200);
+    speechSynthesis.speak(u);
+  });
+}
+// Show the line on screen and (with voices on) speak it.
+async function say(who, text, t, opt) {
+  opt = opt || {};
+  who = who || HOST;
+  $("sayAv").textContent = who.emoji;
+  $("sayNm").textContent = who.host ? HOST.name : String(who.name).toUpperCase();
+  $("sayTx").innerHTML = String(text).replace(/&(?!(amp|lt|gt|quot|#39);)/g, "&amp;").replace(/<(?!\/?b>)/g, "&lt;");
+  const box = $("say");
+  if (opt.nowait) { speakIt(who, text, t).catch(() => {}); return; }
+  await speakIt(who, text, t, opt.min);
+}
+async function speakIt(who, text, t, min) {
+  const box = $("say"), plain = cleanSpeech(text);
+  check(t);
+  if (!S.voice) { await wait(min != null ? min : Math.min(3200, 900 + plain.length * 28), t); return; }
+  box.classList.add("talk");
+  try {
+    if (!elevenOff) {
+      const b64 = await fetchVoice(who.vk, plain);
+      check(t);
+      if (b64) { while (S.paused) { await sleep(100); check(t); } await playB64(b64, t); check(t); return; }
+    }
+    while (S.paused) { await sleep(100); check(t); }
+    await browserSay(plain, who); check(t);
+  } finally { box.classList.remove("talk"); }
+}
+
+// ---------- answer box (with mic, hint, pass) ----------
+// No sample text inside boxes (it cuts off on phones): examples go in a line under the box.
+const REC = window.SpeechRecognition || window.webkitSpeechRecognition;
+function ansBox(o) {
+  o = o || {};
+  return `<div class="ans" id="ansWrap">${o.label ? `<label for="ansIn">${esc(o.label)}</label>` : ""}
+  <div class="line"><input id="ansIn" type="text" autocomplete="off" spellcheck="false" ${o.type === "num" ? 'inputmode="decimal"' : ""}>${REC && S.mic ? '<button class="mic" id="micBtn" type="button" aria-label="Talk instead of typing">🎤</button>' : ""}</div>
+  ${o.example ? `<div class="ex">${esc(o.example)}</div>` : ""}
+  <div class="btns"><button class="go" id="ansGo" type="button">${esc(o.btn || "Lock It In")}</button>${o.hint ? '<button class="go ghost sm" id="hintBtn" type="button">💡 Hint</button>' : ""}${o.pass ? `<button class="go ghost sm" id="passBtn" type="button">${esc(o.pass)}</button>` : ""}</div></div>`;
+}
+let rec = null;
+function micOff() { if (rec) { try { rec.abort(); } catch (e) {} rec = null; } const m = $("micBtn"); if (m) m.classList.remove("live"); }
+function wireMic() {
+  const m = $("micBtn"), inp = $("ansIn");
+  if (!m || !inp) return;
+  m.onclick = () => {
+    if (rec) return micOff();
+    try {
+      rec = new REC(); rec.lang = "en-US"; rec.interimResults = false; rec.continuous = true;
+      const base = inp.value;
+      let said = "";
+      rec.onresult = e => { said = ""; for (let i = 0; i < e.results.length; i++) if (e.results[i].isFinal) said += e.results[i][0].transcript; inp.value = (base ? base + " " : "") + said.trim(); inp.dispatchEvent(new Event("input", { bubbles: true })); };
+      rec.onend = () => { rec = null; m.classList.remove("live"); };
+      rec.start(); m.classList.add("live");
+    } catch (e) { rec = null; }
+  };
+}
+// Resolves { text, hinted } or { pass:true }. Hints are spoken by Mr. Paul and the box stays open.
+function getAnswer(t, o) {
+  o = o || {};
+  const where = o.into || $("ansArea");
+  where.innerHTML = ansBox(o);
+  wireMic();
+  const inp = $("ansIn");
+  if (!o.noFocus) setTimeout(() => { try { inp.focus({ preventScroll: true }); } catch (e) {} }, 50);
+  let hinted = false;
+  return waitFor(t, done => {
+    const go = () => { const v = inp.value.trim(); if (!v) { inp.focus(); return; } micOff(); done({ text: v, hinted }); };
+    $("ansGo").onclick = go;
+    inp.onkeydown = e => { if (e.key === "Enter") go(); };
+    if (o.onType) inp.oninput = () => o.onType(inp.value);
+    if ($("hintBtn")) $("hintBtn").onclick = () => { if (o.hint) { hinted = true; fx.reveal(); run(() => say(HOST, "💡 Hint: " + o.hint, t, { nowait: true })); $("hintBtn").disabled = true; if (o.onHint) o.onHint(); } };
+    if ($("passBtn")) $("passBtn").onclick = () => { micOff(); done({ pass: true }); };
+  });
+}
+// Big buttons -> resolves the chosen value
+function choose(t, where, buttons) {
+  where.innerHTML = `<div class="row">${buttons.map((b, i) => `<button class="go ${b.ghost ? "ghost" : ""} ${b.sm ? "sm" : ""}" type="button" data-i="${i}" ${b.off ? "disabled" : ""}>${b.html || esc(b.label)}</button>`).join("")}</div>`;
+  return waitFor(t, done => { where.querySelectorAll("button[data-i]").forEach(btn => btn.onclick = () => done(buttons[+btn.dataset.i].v)); });
+}
+
+// ---------- matching answers ----------
+const norm = s => String(s || "").toLowerCase().replace(/^\s*(what|who|where|when)\s+(is|are|was|were)\s+/, "").replace(/[^a-z0-9 ]/g, " ").replace(/\b(the|a|an)\b/g, " ").replace(/\s+/g, " ").trim();
+function lev(a, b) {
+  if (a === b) return 0; if (!a.length) return b.length; if (!b.length) return a.length;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) { const cur = [i]; for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); prev = cur; }
+  return prev[b.length];
+}
+function closeMatch(guess, answer, aliases) {
+  const g = norm(guess), sing = s => s.replace(/(es|s)$/, "");
+  if (!g) return false;
+  return [answer].concat(aliases || []).some(x => {
+    const a = norm(x); if (!a) return false;
+    if (a === g || sing(a) === sing(g)) return true;
+    const tol = a.length >= 9 ? 2 : a.length >= 5 ? 1 : 0;
+    return lev(a, g) <= tol;
+  });
+}
+// local check first; then a quick AI judge for close calls
+async function isRight(t, guess, answer, aliases, q) {
+  if (closeMatch(guess, answer, aliases)) return true;
+  if (norm(guess).length < 2) return false;
+  try { const r = await api("judge", { answer, aliases, guess, q }, 15000); check(t); return !!r.correct; } catch (e) { if (e === STOP) throw e; return false; }
+}
+async function whichMatch(t, guess, options, q, many) {
+  const local = options.map((o, i) => closeMatch(guess, o.text || o, o.aliases) ? i : -1).filter(i => i >= 0);
+  if (!many && local.length) return local[0];
+  try {
+    const r = await api("pick", { guess, options: options.map(o => o.text || o), q, many: !!many }, 15000); check(t);
+    if (many) return [...new Set(local.concat(r.indexes || []))];
+    return typeof r.index === "number" ? r.index : -1;
+  } catch (e) { if (e === STOP) throw e; return many ? local : -1; }
+}
+
+// ---------- Learn More ----------
+const learnCache = new Map();
+function learnBtn(subject, answer, context, label) {
+  const k = "L" + Math.random().toString(36).slice(2, 9);
+  learnBtn.reg[k] = { subject, answer, context };
+  return `<button class="learn" type="button" data-learn="${k}">📚 ${esc(label || "Learn More")}</button>`;
+}
+learnBtn.reg = {};
+document.addEventListener("click", e => {
+  const b = e.target.closest && e.target.closest("[data-learn]");
+  if (b) openLearn(learnBtn.reg[b.dataset.learn]);
+});
+async function openLearn(o) {
+  if (!o) return;
+  const m = $("learnModal"), c = $("learnCard");
+  m.classList.remove("hide");
+  const close = '<div class="row" style="margin-top:12px"><button class="go" type="button" id="learnClose" style="--gc:#2ec4b6">Back to the Game</button></div>';
+  c.innerHTML = `<h3>📚 Learn More</h3><p>Mr. Paul is pulling the facts together… ⏳</p>${close}`;
+  $("learnClose").onclick = () => m.classList.add("hide");
+  const k = S.game + "|" + o.subject + "|" + o.answer;
+  try {
+    if (!learnCache.has(k)) learnCache.set(k, api("learn", { game: G[S.ch - 1] ? G[S.ch - 1].name : "", subject: o.subject, answer: o.answer, context: o.context || "" }, 60000));
+    const d = await learnCache.get(k);
+    c.innerHTML = `<h3>${esc(d.title)}</h3>${d.about.split(/\n\s*\n/).map(p => `<p>${p}</p>`).join("")}<h4>Why it matters</h4><p>${d.impact}</p><h4>5 Wow...Who Knew? facts</h4><ol>${d.facts.map(f => `<li>${f}</li>`).join("")}</ol><p class="note" style="color:#6b5a48">Written by AI from the game's answer. Double-check anything important.</p>${close}`;
+  } catch (e) {
+    learnCache.delete(k);
+    c.innerHTML = `<h3>📚 Learn More</h3><p>Couldn't get the facts just now. Please try again in a moment.</p>${close}`;
+  }
+  $("learnClose").onclick = () => m.classList.add("hide");
+}
+$("learnModal").addEventListener("click", e => { if (e.target.id === "learnModal") $("learnModal").classList.add("hide"); });
+
+// ---------- screen helpers ----------
+const view = () => $("view");
+function paint(html) { view().innerHTML = html; }
+function setColor(c) { $("screen").style.setProperty("--gc", c); document.documentElement.style.setProperty("--gc", c); }
+function staticBurst() {
+  const cv = $("static"), cx = cv.getContext("2d");
+  fx.static();
+  cv.classList.add("on");
+  const end = Date.now() + 420;
+  (function f() {
+    const img = cx.createImageData(cv.width, cv.height), d = img.data;
+    for (let i = 0; i < d.length; i += 4) { const v = Math.random() * 255; d[i] = d[i + 1] = d[i + 2] = v; d[i + 3] = 255; }
+    cx.putImageData(img, 0, 0);
+    if (Date.now() < end) requestAnimationFrame(f); else cv.classList.remove("on");
+  })();
+}
+function standby(msg) {
+  const cols = ["#c0c0c0", "#c0c000", "#00c0c0", "#00c000", "#c000c0", "#c00000", "#0000c0"];
+  paint(`<div class="standby"><div class="bars">${cols.map(c => `<i style="background:${c}"></i>`).join("")}</div><div class="card">PLEASE STAND BY<small>${esc(msg || "We're setting up the studio… ⏳")}</small></div></div>`);
+}
+function errorScreen(text, retry) {
+  paint(`<div class="panel" style="text-align:center;margin-top:20px"><div class="big">📡 Technical Difficulties</div><p>${esc(text)}</p><div class="row"><button class="go" id="retryBtn" type="button">↺ Try Again</button><button class="go ghost" id="errHome" type="button">⌂ Channel Guide</button></div></div>`);
+  $("retryBtn").onclick = retry; $("errHome").onclick = () => tune(0);
+}
+async function loadRound(t, game, extra) {
+  standby();
+  const avoid = S.avoid[game] || [];
+  try {
+    const d = await api("round", Object.assign({ game, avoid: avoid.slice(-50) }, extra || {}), 120000);
+    check(t);
+    return d;
+  } catch (e) {
+    if (e === STOP) throw e;
+    if (e.status === 402) { paint(""); throw STOP; }
+    errorScreen(e.message && !/abort/i.test(e.message) ? e.message : "The signal dropped. Let's try that again.", () => startGame(S.ch));
+    throw STOP;
+  }
+}
+function remember(game, list) { S.avoid[game] = (S.avoid[game] || []).concat(list.filter(Boolean).map(s => String(s).slice(0, 60))).slice(-80); }
+function sb(players, turn) {
+  return `<div class="sb">${players.map((p, i) => `<div class="p ${p.me ? "me" : ""} ${turn === i ? "turn" : ""}"><div class="n">${p.emoji || ""} ${esc(p.name)}</div><div class="v">${p.fmt ? p.fmt(p.score) : p.score}</div></div>`).join("")}</div>`;
+}
+function endCard(t, title, lines, again) {
+  fx.applause();
+  paint(`<div class="panel" style="text-align:center;margin-top:10px"><div class="title">${title}</div>${lines.map(l => `<p class="q" style="font-weight:600">${l}</p>`).join("")}<div class="row" style="margin-top:12px"><button class="go" id="againBtn" type="button">▶ Play Again</button><button class="go ghost" id="guideBtn" type="button">📺 Channel Guide</button></div></div>`);
+  $("againBtn").onclick = again || (() => startGame(S.ch));
+  $("guideBtn").onclick = () => tune(0);
+}
+const hintsOn = () => true; // hint button is in every game (handy for younger players)
+
+// ---------- channel guide + intro ----------
+function renderGuide() {
+  setColor("#f2b33d");
+  paint(`<div class="title">📺 Tonight's Lineup</div><div class="sub">Pick a channel. You're the contestant on every show.</div>
+  <div class="guide">${G.map((g, i) => `<button class="tile" type="button" style="--c:${g.color}" data-ch="${i + 1}"><span class="c">CHANNEL ${g.ch}</span><span class="e">${g.emoji}</span><span class="n">${esc(g.name)}</span><span class="t">${esc(g.tag)}</span></button>`).join("")}</div>`);
+  view().querySelectorAll("[data-ch]").forEach(b => b.onclick = () => tune(+b.dataset.ch));
+}
+function tune(ch) {
+  ch = (ch + 11) % 11;
+  const t = newTok();
+  S.ch = ch; S.paused = false;
+  $("pauseCover").classList.add("hide"); $("closedCover").classList.add("hide"); $("pauseBtn").textContent = "⏸ Pause";
+  staticBurst();
+  $("dial").style.transform = `rotate(${ch * 32}deg)`;
+  const g = G[ch - 1];
+  $("chLabel").innerHTML = ch ? `CH ${g.ch} · ${esc(g.name)}<small>${esc(g.tag)}</small>` : `CHANNEL GUIDE<small>Turn the dial to change shows</small>`;
+  const bug = $("chbug"); bug.textContent = ch ? "CH " + g.ch : "GUIDE"; bug.classList.add("on"); setTimeout(() => bug.classList.remove("on"), 1800);
+  run(async () => {
+    await sleep(300); check(t);
+    if (!ch) { S.game = null; renderGuide(); await say(HOST, "Welcome to Classic Game Shows! I'm Mr. Paul, your host. Turn the dial or pick a channel, and let's play!", t); return; }
+    intro(t, ch);
+  });
+}
+function intro(t, ch) {
+  const g = G[ch - 1];
+  S.game = g.id;
+  setColor(g.color);
+  const era = g.id === "price" ? `<div class="row" style="margin:6px 0"><span class="chip">Pick an era:</span><span class="seg" id="eraSeg"><button type="button" data-v="1975">1975</button><button type="button" data-v="1990">1990</button><button type="button" data-v="today" class="on">Today</button></span></div><div class="note">Prices are approximate for that era.</div>` : "";
+  paint(`<div style="text-align:center;font-size:64px;margin-top:6px">${g.emoji}</div><div class="title">${esc(g.name)}</div><div class="sub">${esc(g.tag)}</div>
+  <div class="panel"><p style="margin:0;font-size:17px;line-height:1.5">${esc(g.rules)}</p></div>${era}
+  <div class="row" style="margin-top:6px"><span class="chip">${S.age === "teen" ? "Ages 10–17" : "Adults"}</span>${g.id === "feud" ? '<span class="chip">Our best guess at what 100 people would say</span>' : ""}</div>
+  <div class="row"><button class="go" id="startBtn" type="button">▶ Start the Show</button></div>`);
+  if ($("eraSeg")) $("eraSeg").querySelectorAll("button").forEach(b => b.onclick = () => { $("eraSeg").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); });
+  $("startBtn").onclick = () => startGame(ch, $("eraSeg") ? $("eraSeg").querySelector(".on").dataset.v : null);
+  run(() => say(HOST, `Welcome to ${g.name}! ${g.rules}`, t));
+}
+function startGame(ch, era) {
+  const t = newTok();
+  S.ch = ch; S.paused = false;
+  const g = G[ch - 1];
+  if (!g) return tune(0);
+  if (era) S.era = era;
+  setColor(g.color);
+  run(() => PLAY[g.id](t, ch - 1));
+}
+const PLAY = {};
+
+// ---------- controls ----------
+function setPaused(p) {
+  S.paused = p;
+  $("pauseCover").classList.toggle("hide", !p);
+  $("pauseBtn").textContent = p ? "▶ Continue" : "⏸ Pause";
+  try { if (curAudio) { if (p) curAudio.pause(); else curAudio.play().catch(() => {}); } } catch (e) {}
+  try { if (p) speechSynthesis.pause(); else speechSynthesis.resume(); } catch (e) {}
+}
+$("pauseBtn").onclick = () => setPaused(!S.paused);
+$("resumeBtn").onclick = () => setPaused(false);
+$("stopBtn").onclick = () => stopVoice();
+$("say").onclick = () => stopVoice();
+$("restartBtn").onclick = () => { if (!S.ch) return tune(0); if (confirm("Restart this show with brand-new questions?")) startGame(S.ch, S.era); };
+$("closeBtn").onclick = () => { setPaused(true); $("pauseCover").classList.add("hide"); $("closedCover").classList.remove("hide"); };
+$("reopenBtn").onclick = () => { $("closedCover").classList.add("hide"); setPaused(false); };
+$("closedHome").onclick = () => tune(0);
+$("homeBtn").onclick = () => tune(0);
+$("dial").onclick = () => tune(S.ch + 1);
+$("chUp").onclick = () => tune(S.ch + 1);
+$("chDown").onclick = () => tune(S.ch - 1);
+function seg(id, fn) { $(id).querySelectorAll("button").forEach(b => b.onclick = () => { $(id).querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b)); fn(b.dataset.v); }); }
+seg("ageSeg", v => { S.age = v; });
+seg("voiceSeg", v => { S.voice = v === "1"; if (!S.voice) stopVoice(); });
+seg("soundSeg", v => { S.sound = v === "1"; });
+seg("micSeg", v => { S.mic = v === "1"; if (!S.mic) micOff(); const m = $("micBtn"); if (m) m.style.display = S.mic ? "" : "none"; });
+if (!REC) { $("micSeg").parentElement.style.display = "none"; }
+
+// ---------- banner ----------
+const BANNER = [["📺", "Tune In"], ["🎡", "Spin It"], ["💡", "Answer It"], ["🏆", "Win It"], ["🎤", "Play Along"], ["📚", "Learn Something"]];
+$("banner").innerHTML = BANNER.map((b, i) => `<div class="bt"><span class="e">${b[0]}</span><span class="l">${esc(b[1])}</span><img src="banner${i + 1}g.jpg" alt="${esc(b[1])}" onerror="this.remove()"></div>`).join("");
+
+// ===================== CH 2 · Fill in the Blank =====================
+PLAY.blank = async (t, gi) => {
+  const panel = cast(gi, NAMES.slice(0, 6), FACES.slice(0, 6));
+  const d = await loadRound(t, "blank");
+  remember("blank", d.statements.map(s => s.text));
+  let score = 0;
+  const me = { name: "Your matches", emoji: "⭐", me: true, score: 0 };
+  for (let i = 0; i < Math.min(4, d.statements.length); i++) {
+    const st = d.statements[i];
+    st.panel.slice(0, 6).forEach((p, j) => pre(panel[j], p.answer + "! " + p.quip));
+    paint(`${sb([me])}<div class="chip" style="align-self:center">Statement ${i + 1} of ${Math.min(4, d.statements.length)}</div>
+      <div class="panel q">${esc(st.text).replace(/_{2,}/, '<span class="blank">&nbsp;</span>')}</div>
+      <div class="grid6" id="cards">${panel.map(p => `<div class="card"><span class="e">${p.emoji}</span><span class="nm">${esc(p.name)}</span><span class="a">?</span></div>`).join("")}</div><div id="ansArea"></div>`);
+    await say(HOST, st.text, t);
+    const a = await getAnswer(t, { label: "Fill in the blank:", example: "One to three words works best.", hint: st.hint, btn: "Lock It In" });
+    $("ansArea").innerHTML = `<div class="big">You said: <span style="color:var(--gc)">${esc(a.text)}</span></div><div class="sub">Let's see who matched you…</div>`;
+    const answers = st.panel.slice(0, 6).map(p => p.answer);
+    const matchP = whichMatch(t, a.text, answers, st.text, true);
+    const cards = $("cards").children;
+    for (let j = 0; j < 6; j++) {
+      const p = st.panel[j];
+      cards[j].classList.add("flip");
+      cards[j].innerHTML = `<span class="e">${panel[j].emoji}</span><span class="nm">${esc(panel[j].name)}</span><span class="a">${esc(p.answer)}</span><span class="qp">"${esc(p.quip)}"</span>`;
+      fx.reveal();
+      await say(panel[j], p.answer + "! " + p.quip, t, { min: 900 });
+    }
+    const hits = await matchP;
+    hits.forEach(j => cards[j] && cards[j].classList.add("hit"));
+    me.score = (score += hits.length);
+    if (hits.length) fx.ding(); else fx.buzz();
+    $("ansArea").innerHTML = `<div class="big">${hits.length ? `✨ You matched ${hits.length} star${hits.length === 1 ? "" : "s"}!` : "No matches this time!"}</div>`;
+    await say(HOST, hits.length >= 4 ? `Wow, ${hits.length} matches! Great minds think alike.` : hits.length ? `You matched ${hits.length}. Nice!` : "Not a single match! You're one of a kind.", t);
+    await wait(700, t);
+  }
+  // Audience Match bonus
+  const b = d.bonus, ans3 = b.answers.slice(0, 3).sort((x, y) => y.points - x.points);
+  const prizes = [500, 250, 100];
+  paint(`${sb([me])}<div class="title">⭐ Audience Match</div><div class="sub">Match the top answers our audience would most likely say (our best guess).</div>
+    <div class="panel q">${esc(b.phrase).replace(/_{2,}/, '<span class="blank">&nbsp;</span>')}</div>
+    <div class="fb" id="bonusBoard">${ans3.map((x, i) => `<div class="hid">${i + 1} · $${prizes[i]}</div>`).join("")}</div><div id="ansArea"></div>`);
+  await say(HOST, `Time for the Audience Match! Fill in this blank: ${b.phrase}. Match the top answer for 500 dollars.`, t);
+  const a = await getAnswer(t, { label: "Fill in the blank:", hint: b.hint });
+  const idx = await whichMatch(t, a.text, ans3, b.phrase, false);
+  const cells = $("bonusBoard").children;
+  ans3.forEach((x, i) => { cells[i].className = ""; cells[i].innerHTML = `<span>${esc(x.text)}</span><span class="pt">$${prizes[i]}</span>`; if (i === idx) cells[i].style.background = "#21a35a"; });
+  const won = idx >= 0 ? prizes[idx] : 0;
+  if (won) fx.fanfare(); else fx.buzz();
+  await say(HOST, won ? `You matched "${ans3[idx].text}"! That's ${won} dollars!` : `So close! The answers were ${ans3.map(x => x.text).join(", ")}.`, t);
+  endCard(t, "That's the show!", [`You matched <b>${score}</b> panelist answers.`, `Audience Match: <b>${money(won)}</b>`]);
+  await say(HOST, `You matched ${score} answers today. Thanks for playing Fill in the Blank!`, t);
+};
+
+// ===================== CH 3 · The Pyramid Climb =====================
+PLAY.pyramid = async (t, gi) => {
+  const partner = cast(gi, [pickOne(["Tina Tempo", "Buzz Hollister", "Penny Sparks"])], ["🎶"])[0];
+  const d = await loadRound(t, "pyramid");
+  remember("pyramid", d.categories.map(c => c.name).concat(d.circle.map(c => c.answer)));
+  const secs = S.age === "teen" ? 60 : 45;
+  let total = 0;
+  const done = [];
+  for (let c = 0; c < 2; c++) {
+    const cat = d.categories[c];
+    const me = { name: "Words", emoji: "⭐", me: true, score: 0, fmt: v => v + " / " + Math.min(6, cat.words.length) };
+    paint(`<div class="title">${esc(cat.name)}</div>${sb([me])}<div class="row"><span class="chip">Category ${c + 1} of 2</span><div class="timer" id="tm">${secs}</div></div>
+      <div class="panel" style="text-align:center"><div class="nm" style="font-weight:800;color:#cfd8ef">${partner.emoji} ${esc(partner.name)}'s clue:</div><div class="big" id="clue">Get ready…</div><div class="sub" id="wnum"></div></div><div id="ansArea"></div><div class="row" id="got"></div>`);
+    await say(HOST, `Category ${c + 1}: ${cat.name}. Your partner is ${partner.name}. You have ${secs} seconds. Go!`, t);
+    let up = false;
+    let timesUp = null;
+    const tm = timer(t, secs, $("tm"), () => { up = true; fx.buzz(); timesUp && timesUp(); });
+    const words = cat.words.slice(0, 6);
+    const results = [];
+    for (let w = 0; w < words.length && !up; w++) {
+      const word = words[w];
+      let got = false, k = 0, hinted = false;
+      $("wnum").textContent = `Word ${w + 1} of ${words.length}`;
+      while (k < word.clues.length && !up && !got) {
+        $("clue").textContent = word.clues[k];
+        say(partner, word.clues[k], t, { nowait: true });
+        const a = await Promise.race([getAnswer(t, { label: "Your guess:", hint: word.hint, pass: "Pass ⏭", btn: "Guess", onHint: () => { hinted = true; } }), waitFor(t, r => { timesUp = () => r({ timeup: true }); })]);
+        if (a.timeup || up) break;
+        if (a.pass) break;
+        if (await isRight(t, a.text, word.word, word.aliases, cat.name)) { got = true; fx.ding(); }
+        else { fx.buzz(); k++; }
+      }
+      results.push({ word, got, hinted });
+      if (got) me.score += hinted ? 0.5 : 1;
+      $("got").innerHTML = results.map(r => `<span class="chip" style="background:${r.got ? "#21a35a" : "rgba(255,255,255,.12)"}">${esc(r.word.word)}</span>`).join("");
+      if (got) $("clue").innerHTML = `<span class="ok">✔ ${esc(word.word)}</span>`;
+      else $("clue").innerHTML = `<span class="bad">${esc(word.word)}</span>`;
+      document.querySelector(".sb .v").textContent = me.fmt(me.score);
+      await wait(500, t);
+    }
+    tm.stop();
+    total += me.score;
+    done.push({ cat, results });
+    $("ansArea").innerHTML = `<div class="row">${learnBtn(cat.name, cat.words.map(w => w.word).join(", "), "Category in a word-guessing game", "Learn More: " + cat.name)}</div><div class="row"><button class="go" id="nextBtn" type="button">${c === 0 ? "Next Category ▶" : "On to the Winner's Circle ▶"}</button></div>`;
+    await say(HOST, `You got ${me.score} out of ${words.length}! ${me.score >= 5 ? "Fantastic!" : "Nice work!"}`, t, { nowait: true });
+    await waitFor(t, r => { $("nextBtn").onclick = r; });
+  }
+  // Winner's Circle
+  const circle = d.circle.slice(0, 6);
+  const csecs = S.age === "teen" ? 90 : 60;
+  const state = circle.map(() => 0); // 0 open, 1 got, 2 passed
+  const box = () => `<div style="display:grid;grid-template-columns:repeat(6,1fr);gap:6px;max-width:520px;margin:0 auto">${[[3,0],[2,1],[4,2],[1,3],[3,4],[5,5]].map(([col, i]) => `<div style="grid-column:${col} / span 2;background:${state[i] === 1 ? "#21a35a" : "#7a4b00"};border:2px solid var(--gc);border-radius:8px;padding:6px 4px;text-align:center;font-weight:800;font-size:12px;min-height:38px;display:flex;align-items:center;justify-content:center">${state[i] === 1 ? esc(circle[i].answer) : (i + 1)}</div>`).join("")}</div>`;
+  paint(`<div class="title">🏆 The Winner's Circle</div><div class="row"><div class="timer" id="tm">${csecs}</div></div><div id="pyr">${box()}</div>
+    <div class="panel" style="text-align:center"><div class="nm" style="font-weight:800;color:#cfd8ef">${partner.emoji} ${esc(partner.name)} lists:</div><div class="big" id="clue">…</div><div class="sub">Name the category!</div></div><div id="ansArea"></div>`);
+  await say(HOST, `Welcome to the Winner's Circle! Now it's reversed. ${partner.name} lists things, and you name the category. Six categories in ${csecs} seconds. Go!`, t);
+  let up = false, timesUp = null;
+  const tm = timer(t, csecs, $("tm"), () => { up = true; fx.buzz(); timesUp && timesUp(); });
+  let loops = 0;
+  while (!up && state.some(s => s !== 1) && loops < 3) {
+    for (let i = 0; i < circle.length && !up; i++) {
+      if (state[i] === 1) continue;
+      const it = circle[i];
+      $("clue").textContent = it.items.join(" · ");
+      say(partner, it.items.join(", ") + "…", t, { nowait: true });
+      const a = await Promise.race([getAnswer(t, { label: "The category is…", example: "Like: Things that bounce", hint: it.hint, pass: "Pass ⏭", btn: "Guess" }), waitFor(t, r => { timesUp = () => r({ timeup: true }); })]);
+      if (a.timeup || up) break;
+      if (a.pass) { state[i] = 2; continue; }
+      if (await isRight(t, a.text, it.answer, it.aliases, "Name the category for: " + it.items.join(", "))) { state[i] = 1; fx.ding(); } else { state[i] = 2; fx.buzz(); }
+      $("pyr").innerHTML = box();
+    }
+    loops++;
+  }
+  tm.stop();
+  const got = state.filter(s => s === 1).length;
+  if (got === circle.length) fx.fanfare();
+  endCard(t, got === circle.length ? "🏆 You reached the top!" : "That's the climb!", [`Main game: <b>${total}</b> words`, `Winner's Circle: <b>${got} of ${circle.length}</b> categories`, got === circle.length ? "You won the pretend grand prize!" : "So close to the top. Climb again?",
+    `<span style="font-size:15px">The categories: ${circle.map(c => esc(c.answer)).join(" · ")}</span>`]);
+  await say(HOST, got === circle.length ? "You made it to the top of the pyramid! Amazing!" : `You got ${got} of ${circle.length} in the Winner's Circle. Great climbing!`, t);
+};
+
+// ===================== CH 4 · One Word Clue =====================
+PLAY.password = async (t, gi) => {
+  const [partner, oppGiver, oppGuess] = cast(gi, ["Rosie Ruffles", "Duke Dazzle", "Sammy Swing"], ["🎀", "🎩", "🎷"]);
+  const d = await loadRound(t, "password");
+  remember("password", d.words.map(w => w.word).concat(d.lightning.map(w => w.word)));
+  const P = [{ name: "You + " + partner.name, emoji: "⭐", me: true, score: 0 }, { name: oppGiver.name + " + " + oppGuess.name, emoji: "🎩", score: 0 }];
+  const words = d.words.slice(0, 5);
+  for (let w = 0; w < words.length; w++) {
+    const word = words[w];
+    let value = 10, k = 0, team = w % 2, solved = -1, hinted = false;
+    const draw = () => paint(`${sb(P, team)}<div class="row"><span class="chip">Word ${w + 1} of ${words.length}</span><span class="chip">Worth ${value} points</span></div>
+      <div class="panel" style="text-align:center"><div class="sub">Clues so far</div><div class="big" id="clues">${word.clues.slice(0, k).map(esc).join(" · ") || "…"}</div></div><div id="ansArea"></div>`);
+    draw();
+    await say(HOST, `Word number ${w + 1}. It's worth 10 points. ${team === 0 ? partner.name + ", give the first clue." : oppGiver.name + "'s team goes first."}`, t);
+    while (k < word.clues.length && value > 0 && solved < 0) {
+      draw();
+      if (team === 0) {
+        $("clues").innerHTML = word.clues.slice(0, k + 1).map((c, i) => i === k ? `<span style="color:var(--gc)">${esc(c)}</span>` : esc(c)).join(" · ");
+        await say(partner, word.clues[k] + ".", t, { min: 700 });
+        const a = await getAnswer(t, { label: "Your one-word guess:", hint: word.hint, btn: "Guess", onHint: () => { hinted = true; } });
+        if (await isRight(t, a.text, word.word, word.aliases, "Secret word")) { solved = 0; fx.ding(); P[0].score += hinted ? Math.ceil(value / 2) : value; }
+        else { fx.buzz(); await say(HOST, `"${a.text}"? No, sorry.`, t, { min: 700 }); }
+      } else {
+        $("clues").innerHTML = word.clues.slice(0, k + 1).map((c, i) => i === k ? `<span style="color:#5be0ff">${esc(c)}</span>` : esc(c)).join(" · ");
+        $("ansArea").innerHTML = `<div class="sub">${oppGiver.emoji} ${esc(oppGiver.name)} is giving a clue to ${esc(oppGuess.name)}…</div>`;
+        await say(oppGiver, word.clues[k] + ".", t, { min: 700 });
+        const knows = Math.random() < Math.min(0.85, 0.1 + 0.15 * k);
+        const guess = knows ? word.word : (word.wrong_guesses && word.wrong_guesses[k]) || "Hmm… pass";
+        await say(oppGuess, guess + "?", t, { min: 700 });
+        if (knows) { solved = 1; fx.ding(); P[1].score += value; } else fx.buzz();
+      }
+      if (solved < 0) { k++; value--; team = 1 - team; }
+    }
+    draw();
+    $("clues").innerHTML = word.clues.slice(0, Math.min(k + 1, word.clues.length)).map(esc).join(" · ");
+    $("ansArea").innerHTML = `<div class="big">The word was <span style="color:var(--gc)">${esc(word.word.toUpperCase())}</span></div><div class="row">${learnBtn(word.word, word.word, "Secret word in a word game. Cover where the word comes from.")}<button class="go" id="nextBtn" type="button">${w < words.length - 1 ? "Next Word ▶" : "Lightning Round ▶"}</button></div>`;
+    document.querySelector(".sb").outerHTML = sb(P);
+    await say(HOST, solved === 0 ? `Yes! The word was ${word.word}!` : solved === 1 ? `${oppGuess.name} got it. The word was ${word.word}.` : `Nobody got it! The word was ${word.word}.`, t, { nowait: true });
+    await waitFor(t, r => { $("nextBtn").onclick = r; });
+  }
+  // Lightning Round
+  const L = d.lightning.slice(0, 5), lsecs = S.age === "teen" ? 75 : 60;
+  let got = 0, up = false, timesUp = null;
+  paint(`<div class="title">⚡ Lightning Round</div><div class="row"><div class="timer" id="tm">${lsecs}</div><span class="chip" id="lg">0 of ${L.length}</span></div>
+    <div class="panel" style="text-align:center"><div class="sub" id="lw"></div><div class="big" id="clues">…</div></div><div id="ansArea"></div>`);
+  await say(HOST, `Lightning Round! ${partner.name} gives the clues. Five words in ${lsecs} seconds. Ready… go!`, t);
+  const tm = timer(t, lsecs, $("tm"), () => { up = true; fx.buzz(); timesUp && timesUp(); });
+  for (let i = 0; i < L.length && !up; i++) {
+    const word = L[i];
+    $("lw").textContent = `Word ${i + 1}`;
+    let k = 0, ok = false;
+    while (k < word.clues.length && !up && !ok) {
+      $("clues").textContent = word.clues.slice(0, k + 1).join(" · ");
+      say(partner, word.clues[k], t, { nowait: true });
+      const a = await Promise.race([getAnswer(t, { label: "Guess:", pass: "Next Clue ⏭", btn: "Guess" }), waitFor(t, r => { timesUp = () => r({ timeup: true }); })]);
+      if (a.timeup || up) break;
+      if (a.pass) { k++; continue; }
+      if (await isRight(t, a.text, word.word, word.aliases, "Secret word")) { ok = true; fx.ding(); got++; } else { fx.buzz(); k++; }
+    }
+    $("lg").textContent = `${got} of ${L.length}`;
+  }
+  tm.stop();
+  const win = P[0].score >= P[1].score;
+  if (got === L.length) fx.fanfare();
+  endCard(t, got === L.length ? "⚡ Lightning Perfect!" : "That's the game!", [`Final score: You <b>${P[0].score}</b> · ${esc(P[1].name)} <b>${P[1].score}</b>`, win ? "You won the main game!" : "The other team edged you out this time.", `Lightning Round: <b>${got} of ${L.length}</b> words`,
+    `<span style="font-size:15px">Lightning words: ${L.map(w => esc(w.word)).join(" · ")}</span>`]);
+  await say(HOST, `Lightning Round: ${got} of ${L.length}! Thanks for playing One Word Clue!`, t);
+};
+
+// ===================== CH 5 · Spin & Solve =====================
+const ROT = {};
+const WHEEL = [500, 600, 700, "BANKRUPT", 900, 650, 500, 800, "LOSE A TURN", 700, 550, 600, 2500, 500, 650, 800, "BANKRUPT", 900, 550, 700, 600, 1000, 500, 750];
+const WCOL = ["#e63946", "#f4a261", "#2a9d8f", "#111", "#8f6bff", "#ffd166", "#06d6a0", "#ef476f", "#fff", "#118ab2", "#f77f00", "#90be6d", "#c9a227", "#e76f51", "#43aa8b", "#577590", "#111", "#f94144", "#4d908e", "#f9c74f", "#277da1", "#9b5de5", "#f15bb5", "#00bbf9"];
+function drawWheel(cv, segs, cols, rot, small) {
+  const cx = cv.getContext("2d"), W = cv.width, r = W / 2 - 6, n = segs.length;
+  cx.clearRect(0, 0, W, W);
+  cx.save(); cx.translate(W / 2, W / 2); cx.rotate(rot);
+  for (let i = 0; i < n; i++) {
+    const a0 = -Math.PI / 2 + (i - 0.5) * 2 * Math.PI / n, a1 = a0 + 2 * Math.PI / n;
+    cx.beginPath(); cx.moveTo(0, 0); cx.arc(0, 0, r, a0, a1); cx.closePath();
+    cx.fillStyle = cols[i % cols.length]; cx.fill(); cx.strokeStyle = "#222"; cx.lineWidth = 2; cx.stroke();
+    cx.save(); cx.rotate(a0 + Math.PI / n); cx.textAlign = "right"; cx.fillStyle = /#111|#fff/.test(cols[i % cols.length]) ? (cols[i % cols.length] === "#fff" ? "#111" : "#fff") : "#111";
+    cx.font = `bold ${small ? 13 : (typeof segs[i] === "string" ? 10 : 15)}px Righteous, sans-serif`;
+    cx.fillText(typeof segs[i] === "string" ? segs[i] : (small ? segs[i] : "$" + segs[i]), r - 10, 5); cx.restore();
+  }
+  cx.restore();
+  cx.beginPath(); cx.arc(W / 2, W / 2, 20, 0, 2 * Math.PI); cx.fillStyle = "#ffd166"; cx.fill();
+}
+async function spinWheel(t, cv, segs, cols, small) {
+  const n = segs.length, target = Math.floor(Math.random() * n), step = 2 * Math.PI / n, TAU = 2 * Math.PI;
+  const start = ROT[cv.id] || 0;
+  const base = start + ri(3, 5) * TAU;
+  const desired = ((TAU - target * step) % TAU + TAU) % TAU, cur = ((base % TAU) + TAU) % TAU;
+  const end = base + ((desired - cur + TAU) % TAU) + rnd(-0.35, 0.35) * step;
+  const dur = 3200; let el = 0, lastSeg = -1;
+  while (el < dur) {
+    check(t);
+    await sleep(16); if (S.paused) continue; el += 16;
+    const p = Math.min(1, el / dur), e = 1 - Math.pow(1 - p, 3);
+    const rot = start + (end - start) * e;
+    drawWheel(cv, segs, cols, rot, small); ROT[cv.id] = rot;
+    const seg = Math.floor(((rot % (2 * Math.PI)) / (2 * Math.PI)) * n);
+    if (seg !== lastSeg) { fx.tick(); lastSeg = seg; }
+  }
+  return segs[target];
+}
+PLAY.wheel = async (t, gi) => {
+  const opp = cast(gi, ["Hank Hightower", "Coco Bellamy"], ["🏈", "🌸"]);
+  const d = await loadRound(t, "wheel");
+  remember("wheel", d.puzzles.map(p => p.phrase).concat([d.bonus.phrase]));
+  const P = [Object.assign({}, YOU, { name: "You", score: 0, bank: 0 }), Object.assign({}, opp[0], { score: 0, bank: 0 }), Object.assign({}, opp[1], { score: 0, bank: 0 })];
+  P.forEach(p => p.fmt = v => money(v));
+  const VOW = "AEIOU", FREQ = "RSTLNDHCMPGBFYWKVXZJQ";
+  for (let pi = 0; pi < 3; pi++) {
+    const pz = d.puzzles[pi];
+    const phrase = pz.phrase;
+    const used = new Set();
+    let turn = pi % 3, solved = false, lastMsg = "";
+    P.forEach(p => p.bank = 0);
+    const letters = new Set(phrase.replace(/[^A-Z]/g, "").split(""));
+    const shown = () => [...letters].filter(l => used.has(l)).length;
+    const ratio = () => phrase.replace(/[^A-Z]/g, "").split("").filter(c => used.has(c)).length / phrase.replace(/[^A-Z]/g, "").length;
+    const rows = (() => { const words = phrase.split(" "), out = []; let line = ""; words.forEach(w => { if ((line + " " + w).trim().length > 12 && line) { out.push(line); line = w; } else line = (line + " " + w).trim(); }); if (line) out.push(line); return out; })();
+    const boardHtml = (fresh) => `<div class="board">${rows.map(r => `<div class="brow">${r.split("").map(c => c === " " ? '<div class="tl sp"></div>' : /[A-Z]/.test(c) ? `<div class="tl ${used.has(c) ? (fresh && fresh === c ? "new" : "") : "hid"}">${used.has(c) ? c : ""}</div>` : `<div class="tl punct">${esc(c)}</div>`).join("")}</div>`).join("")}</div>`;
+    const draw = (fresh) => paint(`${sb(P.map(p => Object.assign({}, p, { score: p.bank, name: p.name + (p.score ? " (" + money(p.score) + ")" : "") })), turn)}<div class="row"><span class="chip">Puzzle ${pi + 1} of 3 · ${esc(pz.category)}</span></div>
+      <div id="bd">${boardHtml(fresh)}</div><div class="wheelwrap"><div class="ptr"></div><canvas class="wheel" id="wh" width="300" height="300"></canvas></div><div id="ansArea"></div>`);
+    ROT.wh = 0; draw(); const cv = () => $("wh"); drawWheel(cv(), WHEEL, WCOL, 0);
+    await say(HOST, `Puzzle number ${pi + 1}. The category is ${pz.category}. ${P[turn].me ? "You go first!" : P[turn].name + " starts us off."}`, t);
+    const reveal = async (L, val) => {
+      const count = phrase.split("").filter(c => c === L).length;
+      used.add(L);
+      draw(L); drawWheel(cv(), WHEEL, WCOL, ROT.wh || 0);
+      if (count) { for (let i = 0; i < count; i++) { fx.ding(); await wait(180, t); } } else fx.buzz();
+      return count;
+    };
+    let guard = 0;
+    while (!solved && guard++ < 80) {
+      const p = P[turn];
+      const vowelsLeft = [...VOW].some(v => !used.has(v));
+      const consLeft = [...FREQ].some(c => !used.has(c));
+      if (p.me) {
+        draw(); drawWheel(cv(), WHEEL, WCOL, ROT.wh || 0);
+        const act = await choose(t, $("ansArea"), [{ label: "🎡 Spin", v: "spin", off: !consLeft }, { label: "Buy a Vowel ($250)", v: "vowel", off: p.bank < 250 || !vowelsLeft }, { label: "Solve", v: "solve" }, { label: "💡 Hint", v: "hint", ghost: true, sm: true }]);
+        if (act === "hint") { fx.reveal(); await say(HOST, "💡 Hint: " + pz.hint, t); continue; }
+        if (act === "spin") {
+          $("ansArea").innerHTML = "";
+          const v = await spinWheel(t, cv(), WHEEL, WCOL);
+          if (v === "BANKRUPT") { p.bank = 0; fx.sad(); await say(HOST, "Oh no, Bankrupt!", t); turn = (turn + 1) % 3; continue; }
+          if (v === "LOSE A TURN") { fx.buzz(); await say(HOST, "Lose a Turn. Sorry!", t); turn = (turn + 1) % 3; continue; }
+          await say(HOST, `${money(v)}! Pick a consonant.`, t, { nowait: true });
+          $("ansArea").innerHTML = `<div class="letters">${[..."BCDFGHJKLMNPQRSTVWXYZ"].map(c => `<button type="button" data-l="${c}" ${used.has(c) ? "disabled" : ""}>${c}</button>`).join("")}</div>`;
+          const L = await waitFor(t, r => $("ansArea").querySelectorAll("[data-l]").forEach(b => b.onclick = () => r(b.dataset.l)));
+          const n = await reveal(L, v);
+          if (n) { p.bank += n * v; await say(HOST, `There ${n === 1 ? "is one " + L : "are " + n + " " + L + "'s"}! That's ${money(n * v)}.`, t); }
+          else { await say(HOST, `Sorry, no ${L}.`, t); turn = (turn + 1) % 3; }
+        } else if (act === "vowel") {
+          $("ansArea").innerHTML = `<div class="letters">${[...VOW].map(c => `<button type="button" class="v" data-l="${c}" ${used.has(c) ? "disabled" : ""}>${c}</button>`).join("")}</div>`;
+          const L = await waitFor(t, r => $("ansArea").querySelectorAll("[data-l]").forEach(b => b.onclick = () => r(b.dataset.l)));
+          p.bank -= 250;
+          const n = await reveal(L, 0);
+          if (n) await say(HOST, `Yes, ${n} ${L}${n > 1 ? "'s" : ""}.`, t); else { await say(HOST, `No ${L}, sorry.`, t); turn = (turn + 1) % 3; }
+        } else {
+          const a = await getAnswer(t, { label: "Solve the puzzle:", btn: "Solve It" });
+          const g = a.text.toUpperCase().replace(/[^A-Z]/g, ""), real = phrase.replace(/[^A-Z]/g, "");
+          if (g === real || (real.length > 10 && lev(g, real) <= 1)) { solved = true; } else { fx.buzz(); await say(HOST, "That's not it, sorry!", t); turn = (turn + 1) % 3; }
+        }
+      } else {
+        await wait(500, t);
+        const r = ratio();
+        if (r >= 0.55 && Math.random() < r) {
+          await say(p, "I'd like to solve: " + phrase.toLowerCase().replace(/\b\w/g, c => c.toUpperCase()) + "!", t);
+          solved = true; break;
+        }
+        if (p.bank >= 250 && vowelsLeft && Math.random() < 0.3) {
+          const L = [..."EAOIU"].find(v => !used.has(v));
+          await say(p, `I'd like to buy an ${L}.`, t, { min: 800 });
+          p.bank -= 250;
+          const n = await reveal(L, 0);
+          if (!n) { await say(HOST, `No ${L}.`, t, { min: 700 }); turn = (turn + 1) % 3; }
+          continue;
+        }
+        if (!consLeft) { turn = (turn + 1) % 3; continue; }
+        await say(p, "Spin the wheel!", t, { min: 500 });
+        const v = await spinWheel(t, cv(), WHEEL, WCOL);
+        if (v === "BANKRUPT") { p.bank = 0; fx.sad(); await say(HOST, `Bankrupt! Sorry, ${p.name}.`, t); turn = (turn + 1) % 3; continue; }
+        if (v === "LOSE A TURN") { fx.buzz(); await say(HOST, "Lose a Turn!", t); turn = (turn + 1) % 3; continue; }
+        const pool = [...FREQ].filter(c => !used.has(c)).slice(0, 4);
+        const L = pool[Math.random() < 0.55 ? 0 : ri(0, pool.length - 1)];
+        await say(p, `${money(v)}… I'll take a ${L}.`, t, { min: 800 });
+        const n = await reveal(L, v);
+        if (n) { p.bank += n * v; await say(HOST, `${n} ${L}${n > 1 ? "'s" : ""}!`, t, { min: 700 }); }
+        else { await say(HOST, `No ${L}.`, t, { min: 700 }); turn = (turn + 1) % 3; }
+      }
+    }
+    phrase.split("").forEach(c => /[A-Z]/.test(c) && used.add(c));
+    const winner = P[turn];
+    winner.score += Math.max(winner.bank, 1000);
+    draw("*"); drawWheel($("wh"), WHEEL, WCOL, ROT.wh || 0);
+    fx.applause();
+    $("ansArea").innerHTML = `<div class="big">${winner.me ? "🎉 You solved it!" : esc(winner.name) + " solved it!"}</div><div class="row">${learnBtn(phrase, phrase, "A puzzle phrase in the category " + pz.category + ". Cover where it comes from.")}<button class="go" id="nextBtn" type="button">${pi < 2 ? "Next Puzzle ▶" : "Bonus Round ▶"}</button></div>`;
+    await say(HOST, `${winner.me ? "You" : winner.name} solved it! ${money(Math.max(winner.bank, 1000))} goes in the bank.`, t, { nowait: true });
+    await waitFor(t, r => { $("nextBtn").onclick = r; });
+  }
+  // Bonus round
+  const B = d.bonus.phrase, given = new Set("RSTLNE".split(""));
+  const brows = (() => { const words = B.split(" "), out = []; let line = ""; words.forEach(w => { if ((line + " " + w).trim().length > 12 && line) { out.push(line); line = w; } else line = (line + " " + w).trim(); }); if (line) out.push(line); return out; })();
+  const bHtml = () => `<div class="board">${brows.map(r => `<div class="brow">${r.split("").map(c => c === " " ? '<div class="tl sp"></div>' : /[A-Z]/.test(c) ? `<div class="tl ${given.has(c) ? "" : "hid"}">${given.has(c) ? c : ""}</div>` : `<div class="tl punct">${esc(c)}</div>`).join("")}</div>`).join("")}</div>`;
+  paint(`<div class="title">🌟 Bonus Round</div><div class="row"><span class="chip">${esc(d.bonus.category)}</span></div><div id="bd">${bHtml()}</div><div id="ansArea"></div>`);
+  await say(HOST, `Bonus round! The category is ${d.bonus.category}. You get R, S, T, L, N and E. Now pick 3 more consonants and 1 vowel.`, t);
+  const picks = [];
+  while (picks.length < 4) {
+    const vowel = picks.length === 3;
+    $("ansArea").innerHTML = `<div class="sub">${vowel ? "Pick 1 vowel" : `Pick consonant ${picks.length + 1} of 3`}</div><div class="letters">${[...(vowel ? "AIOU" : "BCDFGHJKMPQVWXYZ")].map(c => `<button type="button" class="${vowel ? "v" : ""}" data-l="${c}" ${given.has(c) ? "disabled" : ""}>${c}</button>`).join("")}</div>`;
+    const L = await waitFor(t, r => $("ansArea").querySelectorAll("[data-l]").forEach(b => b.onclick = () => r(b.dataset.l)));
+    picks.push(L); given.add(L);
+  }
+  $("bd").innerHTML = bHtml(); fx.reveal();
+  const bsecs = S.age === "teen" ? 20 : 15;
+  $("ansArea").innerHTML = `<div class="row"><div class="timer" id="tm">${bsecs}</div></div><div id="solveArea"></div>`;
+  await say(HOST, `You have ${bsecs} seconds. Solve it!`, t, { min: 400 });
+  let won = false, up = false, timesUp = null;
+  const tm = timer(t, bsecs, $("tm"), () => { up = true; timesUp && timesUp(); });
+  while (!up && !won) {
+    const a = await Promise.race([getAnswer(t, { into: $("solveArea"), label: "Solve:", btn: "Solve It", hint: d.bonus.hint }), waitFor(t, r => { timesUp = () => r({ timeup: true }); })]);
+    if (a.timeup) break;
+    const g = a.text.toUpperCase().replace(/[^A-Z]/g, ""), real = B.replace(/[^A-Z]/g, "");
+    if (g === real || (real.length > 10 && lev(g, real) <= 1)) won = true; else fx.buzz();
+  }
+  tm.stop();
+  B.split("").forEach(c => given.add(c)); $("bd").innerHTML = bHtml();
+  if (won) fx.fanfare(); else fx.sad();
+  const me = P[0];
+  $("ansArea").innerHTML = "";
+  await say(HOST, won ? `You solved it! ${B.toLowerCase()}! You win the pretend dream vacation!` : `Time's up! The answer was ${B.toLowerCase()}.`, t, { nowait: true });
+  endCard(t, won ? "🌟 Bonus Solved!" : "That's the show!", [`The bonus puzzle: <b>${esc(B)}</b>`, `Your winnings: <b>${money(me.score)}</b>${won ? " + a pretend dream vacation!" : ""}`, P.map(p => `${esc(p.name)} ${money(p.score)}`).join(" · "), learnBtn(B, B, "Bonus puzzle phrase, category " + d.bonus.category)]);
+};
+
+// ===================== CH 6 · Answer to the Question =====================
+PLAY.board = async (t, gi) => {
+  const opp = cast(gi, ["Vera Velvet", "Ziggy Jones"], ["🌹", "⚡"]);
+  const d = await loadRound(t, "board");
+  remember("board", d.categories.map(c => c.title));
+  const teen = S.age === "teen";
+  const P = [Object.assign({}, YOU, { name: "You", score: 0, fmt: money }), Object.assign({}, opp[0], { score: 0, fmt: money }), Object.assign({}, opp[1], { score: 0, fmt: money })];
+  const cats = d.categories.slice(0, 6), vals = [200, 400, 600, 800, 1000];
+  const used = cats.map(() => [0, 0, 0, 0, 0]);
+  const dd = { c: ri(0, 5), r: ri(2, 4) };
+  let control = 0, count = 0;
+  const left = () => used.flat().filter(x => !x).length;
+  const draw = () => paint(`${sb(P, control)}<div class="jb">${cats.map(c => `<div class="h">${esc(c.title)}</div>`).join("")}${vals.map((v, r) => cats.map((c, ci) => `<button type="button" data-c="${ci}" data-r="${r}" ${used[ci][r] ? "disabled" : ""}>$${v}</button>`).join("")).join("")}</div><div id="ansArea"></div>`);
+  draw();
+  await say(HOST, `Here are today's categories: ${cats.map(c => c.title).join(", ")}. You pick first!`, t);
+  while (left() > 0) {
+    draw();
+    let ci, r;
+    if (P[control].me) {
+      $("ansArea").innerHTML = `<div class="sub">Your pick! Tap a dollar amount.</div>${count >= 12 ? '<div class="row"><button class="go ghost sm" id="skipF" type="button">Skip to the Final Question ⏭</button></div>' : ""}`;
+      const pickd = await waitFor(t, res => { view().querySelectorAll(".jb button[data-c]").forEach(b => b.onclick = () => res([+b.dataset.c, +b.dataset.r])); if ($("skipF")) $("skipF").onclick = () => res(null); });
+      if (!pickd) break;
+      [ci, r] = pickd;
+    } else {
+      const open = []; used.forEach((col, c) => col.forEach((u, rr) => { if (!u) open.push([c, rr]); }));
+      open.sort((a, b) => a[1] - b[1] + rnd(-1.5, 1.5));
+      [ci, r] = open[0];
+      await say(P[control], `${cats[ci].title} for ${vals[r]}, please.`, t, { min: 900 });
+    }
+    used[ci][r] = 1; count++;
+    const clue = cats[ci].clues[r], value = vals[r];
+    const isDD = ci === dd.c && r === dd.r;
+    paint(`${sb(P, control)}<div class="row"><span class="chip">${esc(cats[ci].title)} · $${value}</span></div><div class="clueview" id="cv">${isDD ? "🎉 DOUBLE UP! 🎉" : esc(clue.clue)}</div><div id="ansArea"></div>`);
+    if (isDD) {
+      fx.fanfare();
+      const p = P[control], max = Math.max(p.score, 1000);
+      let wager;
+      if (p.me) {
+        await say(HOST, `It's the Double Up! How much would you like to wager? Up to ${money(max)}.`, t);
+        while (true) {
+          const a = await getAnswer(t, { label: `Your wager ($5 to ${money(max)}):`, type: "num", btn: "Wager" });
+          wager = Math.round(Number(a.text.replace(/[^0-9.]/g, "")));
+          if (wager >= 5 && wager <= max) break;
+          await say(HOST, `Pick an amount from 5 dollars to ${money(max)}.`, t, { min: 800 });
+        }
+      } else { wager = Math.round(max * rnd(0.3, 0.8) / 100) * 100 || 500; await say(p, `I'll wager ${money(wager)}.`, t, { min: 900 }); }
+      $("cv").textContent = clue.clue;
+      await say(HOST, clue.clue, t);
+      let right;
+      if (p.me) { const a = await getAnswer(t, { label: "Your response:", example: "Start with “What is…” or “Who is…”", hint: clue.hint }); right = await isRight(t, a.text, clue.answer, clue.aliases, clue.clue); }
+      else { right = Math.random() < 0.75 - r * 0.08; await say(p, right ? `What is ${clue.answer}?` : "Hmm… I'm not sure.", t, { min: 900 }); }
+      if (right) { p.score += wager; fx.ding(); } else { if (!teen || !p.me) p.score -= wager; fx.buzz(); }
+      await say(HOST, right ? `Correct! ${money(wager)}!` : `Sorry, the answer is: What is ${clue.answer}?`, t);
+    } else {
+      await say(HOST, clue.clue, t);
+      // the buzz-in race: type to buzz in before the clock runs out
+      const secs = teen ? 12 : 8;
+      $("ansArea").innerHTML = `<div class="row"><div class="timer" id="tm">${secs}</div><span class="sub">Type to buzz in!</span></div><div id="bz"></div>`;
+      let timesUp = null, buzzed = false;
+      const tm = timer(t, secs, $("tm"), () => timesUp && timesUp());
+      timer.hold = false;
+      const a = await Promise.race([getAnswer(t, { into: $("bz"), label: "Your response:", example: "Start with “What is…” or “Who is…”", hint: clue.hint, pass: "Pass", onType: v => { if (v && !buzzed) { buzzed = true; timer.hold = true; } } }), waitFor(t, res => { timesUp = () => res({ timeup: true }); })]);
+      tm.stop(); timer.hold = false;
+      let taken = false;
+      if (!a.timeup && !a.pass) {
+        const right = await isRight(t, a.text, clue.answer, clue.aliases, clue.clue);
+        if (right) {
+          P[0].score += a.hinted ? Math.round(value / 2) : value; control = 0; taken = true; fx.ding();
+          await say(HOST, `Correct!${a.hinted ? " Half the value with the hint." : ""}${!teen && !/^\s*(what|who|where|when)\b/i.test(a.text) ? " Remember to phrase it as a question next time!" : ""}`, t);
+        } else { if (!teen) P[0].score -= value; fx.buzz(); await say(HOST, "No, sorry.", t, { min: 700 }); }
+      }
+      if (!taken) {
+        const order = shuffle([1, 2]);
+        for (const oi of order) {
+          if (Math.random() < 0.78 - r * 0.11) { P[oi].score += value; control = oi; taken = true; fx.ding(); await say(P[oi], `What is ${clue.answer}?`, t, { min: 900 }); await say(HOST, `That's right, ${P[oi].name}!`, t, { min: 600 }); break; }
+        }
+        if (!taken) { await say(HOST, `Nobody got it. The answer is: What is ${clue.answer}?`, t); }
+      }
+    }
+    $("ansArea").innerHTML = `<div class="sub" style="font-size:18px">Correct response: <b style="color:var(--gc)">What is ${esc(clue.answer)}?</b></div><div class="row">${learnBtn(clue.clue, clue.answer, "Category: " + cats[ci].title)}<button class="go" id="nextBtn" type="button">Back to the Board ▶</button></div>`;
+    document.querySelector(".sb").outerHTML = sb(P, control);
+    await waitFor(t, res => { $("nextBtn").onclick = res; });
+  }
+  // Final Question
+  const F = d.final;
+  paint(`${sb(P)}<div class="title">The Final Question</div><div class="clueview" id="cv">${esc(F.category)}</div><div id="ansArea"></div>`);
+  await say(HOST, `It's time for the Final Question. The category is ${F.category}. Make your wager.`, t);
+  let wager = 0;
+  if (P[0].score > 0) {
+    while (true) {
+      const a = await getAnswer(t, { label: `Your wager ($0 to ${money(P[0].score)}):`, type: "num", btn: "Wager" });
+      wager = Math.round(Number(a.text.replace(/[^0-9.]/g, "")));
+      if (wager >= 0 && wager <= P[0].score) break;
+    }
+  } else await say(HOST, "You'll play along for fun since you don't have money to wager.", t);
+  const ow = [1, 2].map(i => Math.max(0, Math.round(P[i].score * rnd(0.2, 0.7) / 100) * 100));
+  $("cv").textContent = F.clue;
+  await say(HOST, F.clue + " You have 30 seconds.", t);
+  $("ansArea").innerHTML = `<div class="row"><div class="timer" id="tm">30</div></div><div id="fz"></div>`;
+  let timesUp = null;
+  const tm = timer(t, 30, $("tm"), () => timesUp && timesUp());
+  const a = await Promise.race([getAnswer(t, { into: $("fz"), label: "Your response:", hint: F.hint }), waitFor(t, res => { timesUp = () => res({ timeup: true }); })]);
+  tm.stop();
+  const right = !a.timeup && await isRight(t, a.text, F.answer, F.aliases, F.clue);
+  P[0].score += right ? wager : -wager;
+  const lines = [`${right ? "✅" : "❌"} You ${right ? "+" : "−"}${money(wager)}`];
+  for (const i of [1, 2]) { const ok = Math.random() < 0.5; P[i].score += ok ? ow[i - 1] : -ow[i - 1]; lines.push(`${ok ? "✅" : "❌"} ${esc(P[i].name)} ${ok ? "+" : "−"}${money(ow[i - 1])}`); }
+  right ? fx.ding() : fx.buzz();
+  await say(HOST, `The correct response: What is ${F.answer}?`, t);
+  const best = P.slice().sort((x, y) => y.score - x.score)[0];
+  endCard(t, best.me ? "🏆 You're the Champion!" : "That's the game!", [`Final answer: <b>What is ${esc(F.answer)}?</b>`, lines.join("<br>"), P.map(p => `${esc(p.name)} ${money(p.score)}`).join(" · "), learnBtn(F.clue, F.answer, "Final Question, category " + F.category)]);
+  await say(HOST, best.me ? "You're today's champion! Congratulations!" : `${best.name} wins today. Great game!`, t, { nowait: true });
+};
+
+// ===================== CH 7 · Tic-Tac-Truth =====================
+const LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
+const hasLine = (m, k) => LINES.some(l => l.every(i => m[i] === k));
+PLAY.squares = async (t, gi) => {
+  const starNames = shuffle(NAMES.slice(0, 16)).slice(0, 9);
+  const stars = cast(gi, starNames, starNames.map(n => FACES[NAMES.indexOf(n)]));
+  const opp = cast(gi, ["Millie Marquee"], ["🎬"])[0];
+  opp.vk = "p" + ((gi * 5 + 16) % 17);
+  const d = await loadRound(t, "squares");
+  remember("squares", d.questions.map(q => q.q));
+  const marks = Array(9).fill("");
+  const P = [{ name: "You (X)", emoji: "❌", me: true, score: 0 }, { name: opp.name + " (O)", emoji: "⭕", score: 0 }];
+  let qi = 0, turn = 0, winner = -1;
+  const draw = (active) => paint(`${sb(P.map((p, i) => Object.assign({}, p, { score: marks.filter(m => m === (i ? "O" : "X")).length })), turn)}
+    <div class="ttt">${stars.map((s, i) => `<button type="button" data-i="${i}" ${marks[i] || turn !== 0 || active != null ? "disabled" : ""} style="${active === i ? "box-shadow:0 0 0 4px var(--gc)" : ""}"><span class="e">${s.emoji}</span><span class="nm">${esc(s.name)}</span>${marks[i] ? `<span class="mk ${marks[i].toLowerCase()}">${marks[i]}</span>` : ""}</button>`).join("")}</div><div id="ansArea"></div>`);
+  const award = (who, idx, correct) => {
+    const mine = who === 0 ? "X" : "O", theirs = who === 0 ? "O" : "X";
+    if (correct) { marks[idx] = mine; return mine; }
+    const test = marks.slice(); test[idx] = theirs;
+    if (hasLine(test, theirs)) return ""; // you have to earn the winning square yourself
+    marks[idx] = theirs; return theirs;
+  };
+  const over = () => {
+    if (hasLine(marks, "X") || marks.filter(m => m === "X").length >= 5) return 0;
+    if (hasLine(marks, "O") || marks.filter(m => m === "O").length >= 5) return 1;
+    if (marks.every(Boolean)) return marks.filter(m => m === "X").length > marks.filter(m => m === "O").length ? 0 : 1;
+    return -1;
+  };
+  draw();
+  await say(HOST, `Our nine stars are in their squares. You're X, and ${opp.name} is O. Pick a star!`, t);
+  while (winner < 0 && qi < d.questions.length) {
+    const q = d.questions[qi++];
+    let idx;
+    draw();
+    if (turn === 0) {
+      $("ansArea").innerHTML = `<div class="sub">Your turn! Tap a star.</div>`;
+      idx = await waitFor(t, r => view().querySelectorAll(".ttt button[data-i]").forEach(b => b.onclick = () => r(+b.dataset.i)));
+    } else {
+      const open = marks.map((m, i) => m ? -1 : i).filter(i => i >= 0);
+      const winMove = open.find(i => { const m = marks.slice(); m[i] = "O"; return hasLine(m, "O"); });
+      const block = open.find(i => { const m = marks.slice(); m[i] = "X"; return hasLine(m, "X"); });
+      idx = winMove != null ? winMove : block != null ? block : open.includes(4) ? 4 : pickOne(open);
+      await say(opp, `I'll pick ${stars[idx].name}, please.`, t, { min: 800 });
+    }
+    const star = stars[idx];
+    const truth = Math.random() < 0.5;
+    const said = truth ? q.answer : q.bluff;
+    draw(idx);
+    $("ansArea").innerHTML = `<div class="panel q">${esc(q.q)}</div><div class="panel" style="text-align:center"><div class="sub">${star.emoji} ${esc(star.name)} says…</div><div class="big" id="starSays">…</div></div><div id="judge"></div>`;
+    pre(star, q.zinger); pre(star, "My answer is: " + said + ".");
+    await say(HOST, `${star.name}: ${q.q}`, t);
+    await say(star, q.zinger, t);
+    $("starSays").textContent = said;
+    await say(star, "My answer is: " + said + ".", t);
+    let agree, correct;
+    if (turn === 0) {
+      agree = await choose(t, $("judge"), [{ label: "👍 I Agree", v: true }, { label: "👎 I Disagree", v: false }, { label: "💡 Hint", v: "hint", ghost: true, sm: true }]);
+      if (agree === "hint") { fx.reveal(); say(HOST, "💡 Hint: " + q.hint, t, { nowait: true }); agree = await choose(t, $("judge"), [{ label: "👍 I Agree", v: true }, { label: "👎 I Disagree", v: false }]); }
+    } else {
+      const smart = Math.random() < 0.6;
+      agree = smart ? truth : !truth;
+      $("judge").innerHTML = `<div class="sub">${opp.emoji} ${esc(opp.name)} is thinking…</div>`;
+      await say(opp, agree ? "I agree!" : "I disagree!", t, { min: 700 });
+    }
+    correct = agree === truth;
+    const got = award(turn, idx, correct);
+    draw(idx);
+    correct ? fx.ding() : fx.buzz();
+    $("ansArea").innerHTML = `<div class="panel" style="text-align:center"><div class="q">${esc(q.q)}</div><div class="big" style="margin-top:6px">${truth ? "✅ The star told the truth!" : "🃏 The star was bluffing!"}</div><div class="sub" style="font-size:18px">The real answer: <b style="color:var(--gc)">${esc(q.answer)}</b></div></div>
+      <div class="row">${learnBtn(q.q, q.answer, "Tic-Tac-Truth question. The bluff answer was: " + q.bluff)}<button class="go" id="nextBtn" type="button">Next ▶</button></div>`;
+    const whoName = turn === 0 ? "You" : opp.name;
+    await say(HOST, `${truth ? "The star told the truth" : "The star was bluffing"}! The answer is ${q.answer}. ${correct ? `${whoName} ${turn === 0 ? "win" : "wins"} the square!` : got ? `${turn === 0 ? opp.name : "You"} ${turn === 0 ? "gets" : "get"} the square.` : "But you have to earn a winning square yourself, so it stays open."}`, t, { nowait: true });
+    winner = over();
+    await waitFor(t, r => { $("nextBtn").onclick = r; });
+    turn = 1 - turn;
+  }
+  if (winner < 0) winner = marks.filter(m => m === "X").length >= marks.filter(m => m === "O").length ? 0 : 1;
+  draw(-1);
+  endCard(t, winner === 0 ? "🏆 You Win Tic-Tac-Truth!" : `${esc(opp.name)} wins this one!`, [`Squares: You <b>${marks.filter(m => m === "X").length}</b> · ${esc(opp.name)} <b>${marks.filter(m => m === "O").length}</b>`, winner === 0 ? "You can spot a bluff!" : "Those stars are tricky. Play again?"]);
+  await say(HOST, winner === 0 ? "You win! You really know when the stars are bluffing!" : `${opp.name} takes it this time. Great game!`, t, { nowait: true });
+};
+
+// ===================== CH 8 · What Most People Said =====================
+const MISSES = ["Um… a sandwich?", "My uncle's garage?", "Bananas!", "A trampoline?", "Socks?", "The moon?", "A rubber duck!", "Uh… pass?"];
+PLAY.feud = async (t, gi) => {
+  const fam = cast(gi, ["Aunt Bea Appleby", "Gus Appleby"], ["👵", "👴"]);
+  const mate = cast(gi, ["Cousin Kit"], ["🧢"])[0]; mate.vk = "p" + ((gi * 5 + 9) % 17);
+  const d = await loadRound(t, "feud");
+  remember("feud", d.questions.map(q => q.q).concat(d.fast.map(q => q.q)));
+  const P = [{ name: "Your Family", emoji: "⭐", me: true, score: 0 }, { name: "The Applebys", emoji: "🍎", score: 0 }];
+  const mult = [1, 1, 2];
+  for (let r = 0; r < 3; r++) {
+    const q = d.questions[r], A = q.answers.slice(0, 6).sort((a, b) => b.points - a.points);
+    const shown = A.map(() => false);
+    let strikes = 0, bank = 0, control = -1;
+    const draw = (msg) => paint(`${sb(P, control)}<div class="row"><span class="chip">Round ${r + 1} of 3${mult[r] > 1 ? " · DOUBLE POINTS" : ""}</span><span class="chip">Bank: ${bank * mult[r]}</span></div>
+      <div class="panel q">${esc(q.q)}</div><div class="note">Our best guess at what 100 people would say</div>
+      <div class="fb">${A.map((a, i) => shown[i] ? `<div><span>${esc(a.text)}</span><span class="pt">${a.points}</span></div>` : `<div class="hid">${i + 1}</div>`).join("")}</div>
+      <div class="strikes">${"✖".repeat(strikes)}</div>${msg ? `<div class="sub">${msg}</div>` : ""}<div id="ansArea"></div>`);
+    const show = i => { if (!shown[i]) { shown[i] = true; bank += A[i].points; fx.ding(); } };
+    draw("Face-off!");
+    await say(HOST, `Round ${r + 1}${mult[r] > 1 ? ", double points" : ""}. Face-off! ${q.q}`, t);
+    // face-off: the Applebys answer, then you
+    const oppHit = Math.random() < 0.8 ? Math.min(A.length - 1, Math.floor(Math.pow(Math.random(), 1.6) * A.length)) : -1;
+    await say(fam[0], oppHit >= 0 ? A[oppHit].text + "!" : pickOne(MISSES), t, { min: 800 });
+    if (oppHit >= 0) show(oppHit); else fx.buzz();
+    draw();
+    const a = await getAnswer(t, { label: "Your face-off answer:", hint: q.hint, btn: "Answer" });
+    const mi = await whichMatch(t, a.text, A, q.q, false);
+    if (mi >= 0 && !shown[mi]) show(mi); else if (mi < 0) fx.buzz();
+    control = (mi >= 0 && (oppHit < 0 || mi < oppHit)) || oppHit < 0 ? 0 : 1;
+    draw();
+    await say(HOST, control === 0 ? "Your family has control!" : "The Applebys have control!", t);
+    if (control === 0) {
+      while (strikes < 3 && shown.some(s => !s)) {
+        draw();
+        const g = await getAnswer(t, { label: "Your answer:", btn: "Answer" });
+        const i = await whichMatch(t, g.text, A, q.q, false);
+        if (i >= 0 && shown[i]) { await say(HOST, "That one's already up there! Try another.", t, { min: 800 }); continue; }
+        if (i >= 0) { show(i); await say(HOST, `Good answer! ${A[i].text}!`, t, { min: 600 }); }
+        else { strikes++; fx.buzz(); draw(); await say(HOST, `Strike ${strikes}!`, t, { min: 600 }); }
+      }
+      draw();
+      if (strikes >= 3) {
+        await say(HOST, "Three strikes! The Applebys can steal.", t);
+        const open = shown.map((s, i) => s ? -1 : i).filter(i => i >= 0);
+        const steal = Math.random() < 0.5 && open.length ? open[0] : -1;
+        await say(fam[1], steal >= 0 ? A[steal].text + "!" : pickOne(MISSES), t, { min: 800 });
+        if (steal >= 0) { show(steal); P[1].score += bank * mult[r]; } else { fx.buzz(); P[0].score += bank * mult[r]; }
+      } else { P[0].score += bank * mult[r]; fx.applause(); }
+    } else {
+      while (strikes < 3 && shown.some(s => !s)) {
+        await wait(400, t);
+        const open = shown.map((s, i) => s ? -1 : i).filter(i => i >= 0);
+        const hit = Math.random() < 0.62;
+        const who = fam[(strikes + open.length) % 2];
+        if (hit) { const i = open[Math.floor(Math.pow(Math.random(), 1.4) * open.length)]; await say(who, A[i].text + "!", t, { min: 700 }); show(i); }
+        else { await say(who, pickOne(MISSES), t, { min: 700 }); strikes++; fx.buzz(); }
+        draw();
+      }
+      if (strikes >= 3) {
+        await say(HOST, "Three strikes! Your family can steal with one answer.", t);
+        const g = await getAnswer(t, { label: "Your steal answer:", btn: "Steal" });
+        const i = await whichMatch(t, g.text, A, q.q, false);
+        if (i >= 0 && !shown[i]) { show(i); P[0].score += bank * mult[r]; await say(HOST, "You stole it!", t, { min: 700 }); }
+        else { fx.buzz(); P[1].score += bank * mult[r]; await say(HOST, "No steal. The Applebys keep the points.", t, { min: 700 }); }
+      } else P[1].score += bank * mult[r];
+    }
+    A.forEach((x, i) => shown[i] = true);
+    draw("Here's the whole board.");
+    $("ansArea").innerHTML = `<div class="row"><button class="go" id="nextBtn" type="button">${r < 2 ? "Next Round ▶" : "Final Score ▶"}</button></div>`;
+    await waitFor(t, res => { $("nextBtn").onclick = res; });
+  }
+  const won = P[0].score >= P[1].score;
+  paint(`${sb(P)}<div class="title">${won ? "Your family wins!" : "The Applebys win!"}</div><div class="sub">${won ? "Time for the Quick Round. You and Cousin Kit need 200 points together." : "You can still play the Quick Round for fun. You and Cousin Kit need 200 points together."}</div><div class="row"><button class="go" id="qr" type="button">▶ Play the Quick Round</button></div>`);
+  fx.applause();
+  await say(HOST, `${won ? "Your family wins the game!" : "The Applebys win the game."} Now, the Quick Round. Five questions. Cousin Kit already answered. Together you need 200 points.`, t, { nowait: true });
+  await waitFor(t, res => { $("qr").onclick = res; });
+  const F = d.fast.slice(0, 5).map(q => Object.assign({}, q, { answers: q.answers.slice(0, 5).sort((a, b) => b.points - a.points) }));
+  const kit = F.map(q => Math.random() < 0.85 ? Math.min(q.answers.length - 1, Math.floor(Math.pow(Math.random(), 1.5) * q.answers.length)) : -1);
+  const secs = S.age === "teen" ? 40 : 25;
+  const mine = F.map(() => "");
+  paint(`<div class="title">⚡ Quick Round</div><div class="row"><div class="timer" id="tm">${secs}</div><span class="chip">Cousin Kit's answers are hidden until the end</span></div><div class="panel q" id="fq"></div><div id="ansArea"></div>`);
+  let up = false, timesUp = null;
+  const tm = timer(t, secs, $("tm"), () => { up = true; fx.buzz(); timesUp && timesUp(); });
+  for (let i = 0; i < F.length && !up; i++) {
+    $("fq").textContent = `${i + 1}. ${F[i].q}`;
+    say(HOST, F[i].q, t, { nowait: true });
+    const a = await Promise.race([getAnswer(t, { label: "Quick! Your answer:", pass: "Pass ⏭", btn: "Next" }), waitFor(t, r => { timesUp = () => r({ timeup: true }); })]);
+    if (a.timeup) break;
+    if (!a.pass) mine[i] = a.text;
+  }
+  tm.stop();
+  stopVoice();
+  paint(`<div class="title">⚡ Quick Round Results</div><div class="sub">Adding it up… ⏳</div>`);
+  const idx = await Promise.all(F.map((q, i) => mine[i] ? whichMatch(t, mine[i], q.answers, q.q, false) : Promise.resolve(-1)));
+  let kitPts = 0, myPts = 0;
+  const rows = F.map((q, i) => {
+    const k = kit[i] >= 0 ? q.answers[kit[i]] : null;
+    let m = idx[i] >= 0 ? q.answers[idx[i]] : null;
+    const dup = m && kit[i] === idx[i];
+    if (k) kitPts += k.points;
+    if (m && !dup) myPts += m.points;
+    return `<tr><td style="text-align:left;padding:4px 6px">${esc(q.q)}</td><td>${k ? esc(k.text) + " · " + k.points : "—"}</td><td>${mine[i] ? esc(mine[i]) + " · " + (dup ? "0 (same as Kit)" : m ? m.points : 0) : "—"}</td></tr>`;
+  });
+  const total = kitPts + myPts, win = total >= 200;
+  win ? fx.fanfare() : fx.sad();
+  paint(`<div class="title">${win ? "🎉 You hit 200!" : "So close!"}</div><div class="panel" style="overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:14px;text-align:center"><tr style="color:var(--gc)"><th style="text-align:left">Question</th><th>${mate.emoji} Kit</th><th>⭐ You</th></tr>${rows.join("")}</table></div>
+    <div class="big">Kit ${kitPts} + You ${myPts} = <span style="color:var(--gc)">${total}</span></div><div class="note">Our best guess at what 100 people would say</div>
+    <div class="row"><button class="go" id="againBtn" type="button">▶ Play Again</button><button class="go ghost" id="guideBtn" type="button">📺 Channel Guide</button></div>`);
+  $("againBtn").onclick = () => startGame(S.ch); $("guideBtn").onclick = () => tune(0);
+  await say(HOST, win ? `${total} points! You win the Quick Round!` : `${total} points. Just short of 200. Great try!`, t);
+};
+
+// ===================== CH 9 · Who's the Real One? =====================
+PLAY.truth = async (t, gi) => {
+  const ch = cast(gi, ["Challenger #1", "Challenger #2", "Challenger #3"], ["1️⃣", "2️⃣", "3️⃣"]);
+  const panel = cast(gi, ["Dottie Flash", "Professor Pemberton"], ["💃", "🧐"]);
+  panel[0].vk = "p" + ((gi * 5 + 10) % 17); panel[1].vk = "p" + ((gi * 5 + 13) % 17);
+  const real = ri(1, 3);
+  const d = await loadRound(t, "truth", { real });
+  const R = d.real || real, who = d.person;
+  remember("truth", [who.name]);
+  const history = [];
+  const draw = (sel) => paint(`<div class="title">Who's the Real One?</div>
+    <div class="grid6" style="grid-template-columns:repeat(3,1fr)">${ch.map((c, i) => `<div class="card" style="${sel === i + 1 ? "border-color:var(--gc)" : ""}"><span class="e" style="font-size:34px">🕴️</span><span class="a">#${i + 1}</span><span class="nm">"I'm ${esc(who.name)}"</span></div>`).join("")}</div><div id="ansArea"></div>`);
+  draw();
+  await say(HOST, `Each of our three challengers claims to be ${who.name}. Only one is telling the truth. Challengers, what's your name?`, t);
+  for (let i = 0; i < 3; i++) await say(ch[i], `My name is ${who.name}.`, t, { min: 700 });
+  $("ansArea").innerHTML = `<div class="panel"><div class="sub" style="text-align:left">📜 The claim</div><p style="font-size:17px;line-height:1.5;margin:6px 0 0">${esc(who.claim)}</p></div>`;
+  await say(HOST, who.claim, t);
+  for (const pq of d.panel.slice(0, 4)) {
+    const asker = /pember/i.test(pq.asker) ? panel[1] : panel[0];
+    const to = [1, 2, 3].includes(+pq.to) ? +pq.to : 1;
+    draw(to);
+    $("ansArea").innerHTML = `<div class="panel"><div class="sub" style="text-align:left">${asker.emoji} ${esc(asker.name)} asks #${to}:</div><p style="font-size:17px;margin:4px 0 8px">${esc(pq.q)}</p><div class="sub" style="text-align:left">#${to} answers:</div><p style="font-size:17px;margin:4px 0 0">${esc(pq.a)}</p></div>`;
+    history.push({ to, q: pq.q, a: pq.a });
+    await say(asker, `Number ${to}: ${pq.q}`, t);
+    await say(ch[to - 1], pq.a, t);
+  }
+  const maxQ = 4;
+  await say(HOST, `Now it's your turn. You can ask up to ${maxQ} questions. Pick a challenger and ask away!`, t);
+  let asked = 0, target = 1;
+  while (asked < maxQ) {
+    draw(target);
+    $("ansArea").innerHTML = `<div class="row"><span class="chip">Question ${asked + 1} of ${maxQ}</span></div><div class="row" id="pickC">${[1, 2, 3].map(n => `<button class="go ${n === target ? "" : "ghost"} sm" type="button" data-n="${n}">Ask #${n}</button>`).join("")}</div><div id="qbox"></div><div class="row"><button class="go ghost sm" id="voteNow" type="button">I'm ready to vote 🗳️</button></div><div id="replyBox"></div>`;
+    $("pickC").querySelectorAll("button").forEach(b => b.onclick = () => { target = +b.dataset.n; $("pickC").querySelectorAll("button").forEach(x => x.classList.toggle("ghost", x !== b)); });
+    const voteNow = waitFor(t, r => { $("voteNow").onclick = () => r({ vote: true }); });
+    const a = await Promise.race([getAnswer(t, { into: $("qbox"), label: "Your question for the challenger:", example: "Like: Where did you grow up? or What was the hardest part?", hint: who.hint, btn: "Ask" }), voteNow]);
+    if (a.vote) break;
+    const to = target;
+    $("replyBox").innerHTML = `<div class="sub">#${to} is thinking… ⏳</div>`;
+    let reply;
+    try { reply = (await api("ask", { person: who.name, claim: who.claim, facts: who.facts, real: R, to, question: a.text, history }, 30000)).reply; check(t); }
+    catch (e) { if (e === STOP) throw e; reply = "Hmm, could you ask me that another way?"; }
+    history.push({ to, q: a.text, a: reply });
+    asked++;
+    $("ansArea").innerHTML = `<div class="panel"><div class="sub" style="text-align:left">You asked #${to}:</div><p style="font-size:17px;margin:4px 0 8px">${esc(a.text)}</p><div class="sub" style="text-align:left">#${to} answers:</div><p style="font-size:17px;margin:4px 0 0">${esc(reply)}</p></div><div class="row"><button class="go" id="nextBtn" type="button">${asked < maxQ ? "Ask Another ▶" : "Time to Vote ▶"}</button></div>`;
+    await say(ch[to - 1], reply, t, { nowait: true });
+    await waitFor(t, r => { $("nextBtn").onclick = r; });
+    stopVoice();
+  }
+  draw();
+  await say(HOST, "Time to vote! Which challenger is the real " + who.name + "?", t, { nowait: true });
+  const vote = await choose(t, $("ansArea"), [1, 2, 3].map(n => ({ label: `🗳️ #${n}`, v: n })));
+  const pv = panel.map(() => Math.random() < 0.45 ? R : pickOne([1, 2, 3].filter(n => n !== R)));
+  $("ansArea").innerHTML = `<div class="panel" style="text-align:center"><div class="sub">Votes</div><div class="big">You: #${vote} · ${panel.map((p, i) => `${p.emoji} #${pv[i]}`).join(" · ")}</div></div>`;
+  await say(panel[0], `I'm voting for number ${pv[0]}!`, t, { min: 700 });
+  await say(panel[1], `I believe it is number ${pv[1]}.`, t, { min: 700 });
+  await say(HOST, `The moment of truth. Will the real ${who.name} please step forward…`, t);
+  await wait(900, t);
+  draw(R);
+  const right = vote === R;
+  right ? fx.fanfare() : fx.sad();
+  await say(ch[R - 1], `I'm the real ${who.name}!`, t);
+  const fooled = [vote !== R].concat(pv.map(v => v !== R)).filter(Boolean).length;
+  endCard(t, right ? "🕵️ You found the real one!" : "You were fooled!", [`The real ${esc(who.name)} was <b>Challenger #${R}</b>.`, right ? "Great detective work!" : `You voted for #${vote}, an impostor.`, `The impostors fooled ${fooled} of 3 voters.`, `<span style="font-size:15px">${esc(who.facts.slice(0, 2).join(" "))}</span>`, learnBtn(who.name, who.name, "Real person from a game where three challengers claimed to be them. Claim: " + who.claim, "Learn More: " + who.name)],
+    () => startGame(S.ch));
+  $("againBtn").textContent = "▶ Next Mystery Person";
+};
+
+// ===================== CH 10 · Closest Without Going Over =====================
+PLAY.price = async (t, gi) => {
+  const era = S.era || "today", eraName = era === "today" ? "today's" : era;
+  const bid = cast(gi, ["Rex Rocket", "Lulu Starlight", "Chuck Barnaby"], ["🤠", "👑", "😎"]);
+  const d = await loadRound(t, "price", { era });
+  remember("price", d.items.map(i => i.name));
+  const items = d.items.slice();
+  let won = 0, ii = 0;
+  const next = () => items[ii++ % items.length];
+  const rowGames = shuffle(["pick", "hilo", "rank", "climb"]);
+  const fmtBid = v => price(v);
+  const bidAI = p => Math.max(1, Math.round(p * Math.exp(rnd(-0.45, 0.35)) * (p < 20 ? 100 : 1)) / (p < 20 ? 100 : 1));
+  const hdr = () => `<div class="row"><span class="chip">Prices: ${esc(era === "today" ? "Today" : era)} (approximate)</span><span class="chip">Your winnings: ${money(won)}</span></div>`;
+  for (let row = 0; row < 3; row++) {
+    const it = next();
+    paint(`${hdr()}<div class="title">Bid on This!</div><div class="panel" style="text-align:center"><div class="big">${esc(it.name)}</div><div class="sub">${esc(it.desc)}</div></div><div class="bids" id="bids"></div><div id="ansArea"></div>`);
+    await say(HOST, `Item up for bids: ${it.name}. ${it.desc}`, t);
+    const bids = [];
+    const showBids = (win) => { $("bids").innerHTML = bids.map(b => `<div class="b ${win === b ? "win" : ""}"><div class="n">${esc(b.who.name)}</div><div class="v">${fmtBid(b.v)}</div></div>`).join(""); };
+    for (const k of [0, 1]) { const v = bidAI(it.price); bids.push({ who: bid[k], v }); showBids(); await say(bid[k], fmtBid(v) + "!", t, { min: 700 }); }
+    let mine;
+    while (true) {
+      const a = await getAnswer(t, { label: "Your bid in dollars:", type: "num", example: "Closest without going over wins.", hint: it.hint, btn: "Bid" });
+      mine = Number(a.text.replace(/[^0-9.]/g, ""));
+      if (mine > 0 && !bids.some(b => b.v === mine)) break;
+      await say(HOST, mine > 0 ? "Someone already bid that. Pick a different amount." : "Type a dollar amount.", t, { min: 800 });
+    }
+    bids.push({ who: YOU, v: mine, me: true }); showBids();
+    // last bidder: sometimes bids $1 over the highest
+    const hi = Math.max(...bids.map(b => b.v));
+    const last = Math.random() < 0.35 && hi < it.price * 1.2 ? hi + 1 : bidAI(it.price);
+    bids.push({ who: bid[2], v: bids.some(b => b.v === last) ? last + 1 : last }); showBids();
+    await say(bid[2], last === hi + 1 ? "One dollar more!" : fmtBid(last) + ".", t, { min: 700 });
+    let under = bids.filter(b => b.v <= it.price);
+    const w = under.length ? under.sort((a, b) => b.v - a.v)[0] : bids.slice().sort((a, b) => a.v - b.v)[0];
+    $("ansArea").innerHTML = `<div class="row"><span class="tag">Actual price: ${price(it.price)}</span></div>`;
+    showBids(w); fx.reveal();
+    await say(HOST, `The actual ${eraName} price is ${price(it.price)}. ${under.length ? "" : "Everybody went over, so the lowest bid wins. "}${w.me ? "You win!" : w.who.name + " wins it."}`, t);
+    if (w.me) {
+      fx.applause(); won += it.price;
+      if (mine === it.price) { won += 100; await say(HOST, "And it's the exact price! A 100 dollar bonus!", t); }
+      $("ansArea").innerHTML += `<div class="row">${learnBtn(it.name, price(it.price), `Price of ${it.name} in ${era === "today" ? "today's prices" : era}`)}<button class="go" id="nextBtn" type="button">Come On Down to the Pricing Game ▶</button></div>`;
+      await waitFor(t, r => { $("nextBtn").onclick = r; });
+      won += await pricingGame(t, rowGames[row % rowGames.length], next, hdr, eraName);
+    } else {
+      $("ansArea").innerHTML += `<div class="row">${learnBtn(it.name, price(it.price), `Price of ${it.name} in ${era === "today" ? "today's prices" : era}`)}<button class="go" id="nextBtn" type="button">Next Item ▶</button></div>`;
+      await waitFor(t, r => { $("nextBtn").onclick = r; });
+    }
+  }
+  // the Big Wheel: closest to 100 without going over
+  const WV = Array.from({ length: 20 }, (_, i) => (i + 1) * 5);
+  const WC = WV.map((v, i) => v === 100 ? "#ffd166" : ["#e63946", "#2a9d8f", "#f4a261", "#577590"][i % 4]);
+  const players = [{ who: YOU, me: true }, { who: bid[0] }, { who: bid[1] }];
+  paint(`${hdr()}<div class="title">🎡 The Big Wheel</div><div class="sub">Get closest to 100 without going over. Spin once, or twice and add them up. Exactly 100 wins a $1,000 bonus!</div><div class="wheelwrap"><div class="ptr"></div><canvas class="wheel" id="bw" width="300" height="300"></canvas></div><div class="bids" id="bwb"></div><div id="ansArea"></div>`);
+  drawWheel($("bw"), WV, WC, 0, true);
+  const paintBW = () => { $("bwb").innerHTML = players.map(p => `<div class="b ${p.win ? "win" : ""}"><div class="n">${esc(p.who.name)}</div><div class="v">${p.total == null ? "—" : p.total > 100 ? "OVER" : p.total}</div></div>`).join(""); };
+  paintBW();
+  await say(HOST, "Time for the Big Wheel! You spin first.", t);
+  for (const p of players) {
+    p.total = 0;
+    let spins = 0;
+    while (spins < 2) {
+      if (p.me) {
+        if (spins === 1) {
+          const again = await choose(t, $("ansArea"), [{ label: `Spin again (you have ${p.total})`, v: true }, { label: `Stay at ${p.total}`, v: false }]);
+          if (!again) break;
+        } else await choose(t, $("ansArea"), [{ label: "🎡 Spin!", v: true }]);
+        $("ansArea").innerHTML = "";
+      } else {
+        const best = Math.max(0, ...players.filter(x => x !== p && x.total != null && x.total <= 100).map(x => x.total));
+        if (spins === 1 && (p.total >= 70 && p.total > best)) break;
+        await say(p.who, spins ? "I'll spin again!" : "Here goes!", t, { min: 500 });
+      }
+      const v = await spinWheel(t, $("bw"), WV, WC, true);
+      p.total += v; spins++;
+      paintBW();
+      if (p.total > 100) { fx.buzz(); await say(HOST, `${p.total}. That's over 100, sorry!`, t, { min: 800 }); break; }
+      if (p.total === 100) { fx.fanfare(); await say(HOST, "A perfect 100!", t, { min: 800 }); break; }
+      await say(HOST, `${p.total}.`, t, { min: 500 });
+    }
+  }
+  const valid = players.filter(p => p.total <= 100).sort((a, b) => b.total - a.total);
+  if (valid.length) valid[0].win = true;
+  paintBW();
+  const meP = players[0];
+  if (meP.win) { won += meP.total === 100 ? 1000 : 0; fx.applause(); }
+  await say(HOST, valid.length ? (meP.win ? "You win the Big Wheel! You're going to the Final Showcase!" : `${valid[0].who.name} wins the wheel. But you get to bid on the showcase anyway, just for fun!`) : "Everyone went over!", t);
+  // Final Showcase
+  const sc = d.showcase, total = sc.items.slice(0, 3).reduce((s, x) => s + x.price, 0);
+  paint(`${hdr()}<div class="title">✨ The Final Showcase</div><div class="panel" style="text-align:center"><div class="big">${esc(sc.title)}</div>${sc.items.slice(0, 3).map(x => `<div class="q" style="font-weight:600">🎁 ${esc(x.name)}</div>`).join("")}</div><div class="bids" id="scb"></div><div id="ansArea"></div>`);
+  await say(HOST, `Your showcase: ${sc.title}! ${sc.items.slice(0, 3).map(x => x.name).join(", ")}. What's your bid for the whole package?`, t);
+  let myBid;
+  while (true) { const a = await getAnswer(t, { label: "Your showcase bid in dollars:", type: "num", btn: "Bid" }); myBid = Number(a.text.replace(/[^0-9.]/g, "")); if (myBid > 0) break; }
+  const rival = valid.length && !meP.win ? valid[0].who : bid[2];
+  const rb = Math.round(total * rnd(0.72, 1.12));
+  $("scb").innerHTML = `<div class="b"><div class="n">You</div><div class="v">${money(myBid)}</div></div><div class="b"><div class="n">${esc(rival.name)}</div><div class="v">${money(rb)}</div></div>`;
+  await say(rival, `I bid ${money(rb)}.`, t, { min: 800 });
+  const myOver = myBid > total, rOver = rb > total;
+  const meWins = !myOver && (rOver || total - myBid < total - rb);
+  const both = meWins && total - myBid <= 250;
+  $("ansArea").innerHTML = `<div class="row"><span class="tag">Actual retail price: ${money(total)}</span></div>`;
+  fx.reveal();
+  await say(HOST, `The actual ${eraName} price of your showcase: ${money(total)}. ${meWins ? (both ? "You're within 250 dollars, so you win BOTH showcases!" : "You win the showcase!") : myOver ? "Oh no, you went over." : rival.name + " was closer."}`, t);
+  if (meWins) { won += both ? total * 2 : total; fx.fanfare(); } else fx.sad();
+  endCard(t, meWins ? "🎉 Showcase Winner!" : "That's the show!", [`Your pretend winnings: <b>${money(won)}</b>`, `Prices from ${esc(era === "today" ? "today" : era)} (approximate)`, `Showcase: you bid ${money(myBid)}, the price was ${money(total)}`, learnBtn(sc.title, money(total), `Showcase prices in ${era === "today" ? "today's prices" : era}: ` + sc.items.map(x => x.name + " " + price(x.price)).join(", "), "Learn More: Then vs. Now")]);
+};
+async function pricingGame(t, kind, next, hdr, eraName) {
+  if (kind === "pick") {
+    const it = next(), real = it.price;
+    const fake = [real * rnd(0.5, 0.78), real * rnd(1.28, 1.7)].map(v => real < 20 ? Math.round(v * 100) / 100 : Math.round(v));
+    const opts = shuffle([real].concat(fake));
+    paint(`${hdr()}<div class="title">🏷️ Pick the Real Price</div><div class="panel" style="text-align:center"><div class="big">${esc(it.name)}</div><div class="sub">${esc(it.desc)}</div></div><div id="ansArea"></div>`);
+    await say(HOST, `This game is Pick the Real Price. ${it.name}. Which price is real?`, t);
+    const v = await choose(t, $("ansArea"), opts.map(o => ({ label: price(o), v: o })).concat([{ label: "💡 Hint", v: "hint", ghost: true, sm: true }]));
+    let pickd = v;
+    if (v === "hint") { say(HOST, "💡 Hint: " + it.hint, t, { nowait: true }); pickd = await choose(t, $("ansArea"), opts.map(o => ({ label: price(o), v: o }))); }
+    const ok = pickd === real;
+    ok ? fx.fanfare() : fx.buzz();
+    $("ansArea").innerHTML = `<div class="row"><span class="tag">Real price: ${price(real)}</span></div><div class="row">${learnBtn(it.name, price(real), "Price in " + eraName + " prices")}<button class="go" id="nextBtn" type="button">Continue ▶</button></div>`;
+    await say(HOST, ok ? `Yes! You win the ${it.name}!` : `Sorry, the real price is ${price(real)}.`, t, { nowait: true });
+    await waitFor(t, r => { $("nextBtn").onclick = r; });
+    return ok ? real : 0;
+  }
+  if (kind === "hilo") {
+    const four = [next(), next(), next(), next()];
+    const shown = four.map(it => { const f = Math.random() < 0.5 ? rnd(0.55, 0.85) : rnd(1.2, 1.55); const v = it.price * f; return it.price < 20 ? Math.round(v * 100) / 100 : Math.round(v); });
+    let right = 0;
+    for (let i = 0; i < 4; i++) {
+      const it = four[i];
+      paint(`${hdr()}<div class="title">⬆️ Higher or Lower ⬇️</div><div class="sub">Get 3 of 4 right to win them all!</div><div class="row"><span class="chip">Item ${i + 1} of 4</span><span class="chip">Right so far: ${right}</span></div><div class="panel" style="text-align:center"><div class="big">${esc(it.name)}</div><div class="sub">${esc(it.desc)}</div><div class="row" style="margin-top:8px"><span class="tag">${price(shown[i])}</span></div></div><div id="ansArea"></div>`);
+      await say(HOST, `${it.name}. Is the real price higher or lower than ${price(shown[i])}?`, t);
+      const v = await choose(t, $("ansArea"), [{ label: "⬆️ Higher", v: "hi" }, { label: "⬇️ Lower", v: "lo" }]);
+      const ok = (v === "hi") === (it.price > shown[i]);
+      if (ok) { right++; fx.ding(); } else fx.buzz();
+      $("ansArea").innerHTML = `<div class="row"><span class="tag">Real price: ${price(it.price)}</span></div><div class="row">${learnBtn(it.name, price(it.price), "Price in " + eraName + " prices")}<button class="go" id="nextBtn" type="button">Next ▶</button></div>`;
+      await say(HOST, ok ? "Right!" : `No, it's ${price(it.price)}.`, t, { min: 700, nowait: true });
+      await waitFor(t, r => { $("nextBtn").onclick = r; });
+    }
+    const win = right >= 3;
+    win ? fx.fanfare() : fx.sad();
+    await say(HOST, win ? `${right} of 4! You win all four prizes!` : `${right} of 4. You needed 3. So close!`, t);
+    return win ? four.reduce((s, x) => s + x.price, 0) : 0;
+  }
+  if (kind === "rank") {
+    const four = [next(), next(), next(), next()];
+    for (let i = 0; i < 4; i++) for (let j = i + 1; j < 4; j++) if (four[i].price === four[j].price) four[j] = Object.assign({}, four[j], { price: four[j].price + 1 });
+    let order = [];
+    paint(`${hdr()}<div class="title">📊 Rank the Items</div><div class="sub">Tap them from CHEAPEST to MOST EXPENSIVE.</div><div class="rank" id="rk"></div><div id="ansArea"></div>`);
+    const drawR = () => { $("rk").innerHTML = four.map((it, i) => `<button type="button" data-i="${i}">${order.includes(i) ? `<span class="o">${order.indexOf(i) + 1}</span>` : ""}${esc(it.name)}</button>`).join(""); $("rk").querySelectorAll("button").forEach(b => b.onclick = () => { const i = +b.dataset.i; if (order.includes(i)) order = order.filter(x => x !== i); else order.push(i); drawR(); if (order.length === 4) $("lockR").disabled = false; else $("lockR").disabled = true; }); };
+    $("ansArea").innerHTML = `<div class="row"><button class="go" id="lockR" type="button" disabled>Lock In My Order</button><button class="go ghost sm" id="hintR" type="button">💡 Hint</button></div>`;
+    drawR();
+    $("hintR").onclick = () => { const c = four.slice().sort((a, b) => a.price - b.price)[0]; say(HOST, `💡 Hint: the cheapest one is ${c.name}.`, t, { nowait: true }); $("hintR").disabled = true; };
+    await say(HOST, "Rank these four prizes from cheapest to most expensive!", t);
+    await waitFor(t, r => { $("lockR").onclick = r; });
+    const correct = four.map((_, i) => i).sort((a, b) => four[a].price - four[b].price);
+    const ok = correct.every((v, i) => order[i] === v);
+    ok ? fx.fanfare() : fx.buzz();
+    $("rk").innerHTML = correct.map((i, n) => `<button type="button" disabled><span class="o">${n + 1}</span>${esc(four[i].name)}<br><b style="color:#ffd166">${price(four[i].price)}</b></button>`).join("");
+    $("ansArea").innerHTML = `<div class="row">${learnBtn(four.map(x => x.name).join(", "), correct.map(i => four[i].name + " " + price(four[i].price)).join(", "), "Comparing prices in " + eraName + " prices")}<button class="go" id="nextBtn" type="button">Continue ▶</button></div>`;
+    await say(HOST, ok ? "Perfect order! You win all four!" : "Not quite. Here's the right order.", t, { nowait: true });
+    await waitFor(t, r => { $("nextBtn").onclick = r; });
+    return ok ? four.reduce((s, x) => s + x.price, 0) : 0;
+  }
+  // climber: guess the price before the climber reaches the top
+  const it = next(), tol = S.age === "teen" ? 0.15 : 0.1, steps = 7;
+  let step = 0, win = false;
+  const drawC = (msg) => paint(`${hdr()}<div class="title">🧗 The Climber</div><div class="sub">Guess within ${Math.round(tol * 100)}% of the price before the climber reaches the top!</div><div class="panel" style="text-align:center"><div class="big">${esc(it.name)}</div><div class="sub">${esc(it.desc)}</div></div><div class="mount">${Array.from({ length: steps }, (_, i) => `<i class="${i < step ? "on" : ""}" style="height:${20 + i * 13}px"></i>`).join("")}</div>${msg ? `<div class="big">${msg}</div>` : ""}<div id="ansArea"></div>`);
+  drawC();
+  await say(HOST, `This is the Climber. ${it.name}. Guess the price! I'll tell you higher or lower.`, t);
+  while (step < steps && !win) {
+    const a = await getAnswer(t, { label: "Your guess in dollars:", type: "num", hint: it.hint, btn: "Guess" });
+    const g = Number(a.text.replace(/[^0-9.]/g, ""));
+    if (!(g > 0)) continue;
+    if (Math.abs(g - it.price) <= it.price * tol) { win = true; break; }
+    step++; fx.tick();
+    drawC(g < it.price ? "⬆️ Higher!" : "⬇️ Lower!");
+    await say(HOST, g < it.price ? "Higher!" : "Lower!", t, { min: 500 });
+  }
+  win ? fx.fanfare() : fx.sad();
+  drawC(win ? "🎉 You got it!" : "The climber reached the top!");
+  $("ansArea").innerHTML = `<div class="row"><span class="tag">Real price: ${price(it.price)}</span></div><div class="row">${learnBtn(it.name, price(it.price), "Price in " + eraName + " prices")}<button class="go" id="nextBtn" type="button">Continue ▶</button></div>`;
+  await say(HOST, win ? `Yes! The price is ${price(it.price)}. You win!` : `The price was ${price(it.price)}.`, t, { nowait: true });
+  await waitFor(t, r => { $("nextBtn").onclick = r; });
+  return win ? it.price : 0;
+}
+
+// ===================== CH 11 · The Money Ladder =====================
+const LADDER = [100, 200, 300, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 125000, 250000, 500000, 1000000];
+PLAY.ladder = async (t, gi) => {
+  const friends = cast(gi, ["Aunt Marge, the librarian", "Coach Dave", "Cousin Kim, the science whiz"], ["📚", "🏀", "🔬"]);
+  const d = await loadRound(t, "ladder");
+  remember("ladder", d.questions.map(q => q.q));
+  const Q = d.questions.slice(0, 15);
+  const life = { fifty: true, aud: true, phone: true };
+  let hintsLeft = S.age === "teen" ? 99 : 1;
+  let lvl = 0, gone = [];
+  const safe = () => lvl >= 10 ? 32000 : lvl >= 5 ? 1000 : 0;
+  const L = ["A", "B", "C", "D"];
+  for (lvl = 0; lvl < 15; lvl++) {
+    const q = Q[lvl], diff = lvl / 14;
+    gone = [];
+    let sel = null, extra = "";
+    const draw = () => paint(`<div class="lad"><div style="display:flex;flex-direction:column;gap:10px">
+      <div class="row"><button class="go sm ${life.fifty ? "" : "ghost"}" id="lf" type="button" ${life.fifty ? "" : "disabled"}>50:50</button><button class="go sm ${life.aud ? "" : "ghost"}" id="la" type="button" ${life.aud ? "" : "disabled"}>👥 Ask the Audience</button><button class="go sm ${life.phone ? "" : "ghost"}" id="lp" type="button" ${life.phone ? "" : "disabled"}>📞 Phone a Friend</button><button class="go ghost sm" id="lh" type="button" ${hintsLeft > 0 ? "" : "disabled"}>💡 Hint${S.age === "teen" ? "" : " (1)"}</button></div>
+      <div class="chip" style="align-self:center">Question ${lvl + 1} for ${money(LADDER[lvl])}</div>
+      <div class="panel q">${esc(q.q)}</div>
+      <div class="opts">${q.options.map((o, i) => `<button class="opt ${gone.includes(i) ? "gone" : ""} ${sel === i ? "sel" : ""}" type="button" data-i="${i}"><b>${L[i]}:</b>${esc(o)}</button>`).join("")}</div>
+      <div id="extra">${extra}</div><div id="ansArea"></div></div>
+      <div class="rungs">${LADDER.map((v, i) => `<div class="${i === lvl ? "now" : i < lvl ? "done" : ""} ${i === 4 || i === 9 || i === 14 ? "safe" : ""}"><span>${i + 1}</span><span>${money(v)}</span></div>`).join("")}</div></div>`);
+    draw();
+    await say(HOST, `For ${money(LADDER[lvl])}: ${q.q} ${q.options.map((o, i) => L[i] + ": " + o).join(". ")}.`, t);
+    while (true) {
+      draw();
+      $("ansArea").innerHTML = `<div class="row">${sel != null ? `<button class="go" id="lockIn" type="button">Lock it in: ${L[sel]}</button>` : `<span class="sub">Tap an answer.</span>`}<button class="go ghost sm" id="walk" type="button">Walk away with ${money(lvl ? LADDER[lvl - 1] : 0)}</button></div>`;
+      const act = await waitFor(t, r => {
+        view().querySelectorAll(".opt").forEach(b => b.onclick = () => r({ sel: +b.dataset.i }));
+        if ($("lockIn")) $("lockIn").onclick = () => r({ lock: true });
+        $("walk").onclick = () => r({ walk: true });
+        $("lf").onclick = () => r({ life: "fifty" }); $("la").onclick = () => r({ life: "aud" }); $("lp").onclick = () => r({ life: "phone" }); $("lh").onclick = () => r({ life: "hint" });
+      });
+      if (act.sel != null) { if (!gone.includes(act.sel)) sel = act.sel; continue; }
+      if (act.walk) {
+        if (!confirm(`Walk away with ${money(lvl ? LADDER[lvl - 1] : 0)}?`)) continue;
+        const ci = q.options.indexOf(q.correct);
+        await say(HOST, `You're walking away with ${money(lvl ? LADDER[lvl - 1] : 0)}! By the way, the answer was ${L[ci]}: ${q.correct}.`, t);
+        endCard(t, "You walked away a winner!", [`You take home <b>${money(lvl ? LADDER[lvl - 1] : 0)}</b> (pretend money).`, `The answer was <b>${L[ci]}: ${esc(q.correct)}</b>`, learnBtn(q.q, q.correct, q.why)]);
+        return;
+      }
+      if (act.life === "hint") { hintsLeft--; fx.reveal(); extra = `<div class="panel">💡 ${esc(q.hint)}</div>`; await say(HOST, "Here's a hint: " + q.hint, t, { nowait: true }); continue; }
+      if (act.life === "fifty") {
+        life.fifty = false;
+        const wrong = q.options.map((o, i) => i).filter(i => q.options[i] !== q.correct);
+        gone = shuffle(wrong).slice(0, 2);
+        if (gone.includes(sel)) sel = null;
+        fx.reveal(); await say(HOST, "Two wrong answers are gone!", t, { nowait: true }); continue;
+      }
+      if (act.life === "aud") {
+        life.aud = false;
+        const ci = q.options.indexOf(q.correct), live = [0, 1, 2, 3].filter(i => !gone.includes(i));
+        const base = 0.88 - diff * 0.55;
+        let pc = Math.max(0.2, base + rnd(-0.1, 0.1));
+        const pct = {}; pct[ci] = pc;
+        let rest = 1 - pc; const others = live.filter(i => i !== ci);
+        const w = others.map(() => Math.random()), ws = w.reduce((a, b) => a + b, 0) || 1;
+        others.forEach((i, k) => pct[i] = rest * w[k] / ws);
+        if (diff > 0.6 && Math.random() < 0.25 && others.length) { const k = others[0]; const tmp = pct[k]; pct[k] = pct[ci] + 0.05; pct[ci] = Math.max(0.05, tmp); }
+        const sum = live.reduce((s, i) => s + pct[i], 0);
+        extra = `<div class="panel"><div class="sub">👥 Our audience voted:</div><div class="poll">${[0, 1, 2, 3].map(i => live.includes(i) ? `<div style="height:${Math.round(pct[i] / sum * 120)}px"><span>${Math.round(pct[i] / sum * 100)}%</span><em>${L[i]}</em></div>` : `<div style="height:0"><span></span><em>${L[i]}</em></div>`).join("")}</div><div style="height:22px"></div></div>`;
+        fx.reveal(); await say(HOST, "Here's how the audience voted.", t, { nowait: true }); continue;
+      }
+      if (act.life === "phone") {
+        life.phone = false;
+        const f = await choose(t, $("ansArea"), friends.map((fr, i) => ({ label: fr.emoji + " " + fr.name, v: i })));
+        const fr = friends[f], ci = q.options.indexOf(q.correct), live = [0, 1, 2, 3].filter(i => !gone.includes(i));
+        const knows = Math.random() < 0.95 - diff * 0.45;
+        const ans = knows ? ci : pickOne(live.filter(i => i !== ci));
+        const conf = knows ? ri(70, 95) - Math.round(diff * 25) : ri(40, 65);
+        const line = `Hi! Okay, let me think… ${q.q.length > 90 ? "That's a tough one." : ""} I'm about ${conf} percent sure it's ${L[ans]}, ${q.options[ans]}.`;
+        extra = `<div class="panel">📞 <b>${esc(fr.name)}:</b> "${esc(line)}"</div>`;
+        draw();
+        await say(HOST, `Let's call ${fr.name}!`, t, { min: 600 });
+        await say(fr, line, t);
+        continue;
+      }
+      if (act.lock && sel != null) break;
+    }
+    const ci = q.options.indexOf(q.correct);
+    await say(HOST, `${L[sel]}, ${q.options[sel]}. Locked in…`, t, { min: 900 });
+    await wait(700, t);
+    const ok = sel === ci;
+    const btns = view().querySelectorAll(".opt");
+    btns[ci].classList.add("right"); if (!ok) btns[sel].classList.add("wrong");
+    ok ? fx.ding() : fx.buzz();
+    $("ansArea").innerHTML = `<div class="panel" style="text-align:center"><div class="big">${ok ? "✅ Correct!" : "❌ Sorry!"}</div><p style="margin:6px 0 0">${esc(q.why)}</p></div><div class="row">${learnBtn(q.q, q.correct, q.why)}${ok && lvl < 14 ? `<button class="go" id="nextBtn" type="button">Next Question ▶</button>` : ""}</div>`;
+    if (!ok) {
+      await say(HOST, `Oh no! The answer was ${L[ci]}, ${q.correct}. ${safe() ? "But you leave with " + money(safe()) + "!" : "Thanks for playing!"}`, t);
+      endCard(t, "Game Over", [`You leave with <b>${money(safe())}</b> (pretend money).`, `You climbed to question ${lvl + 1}.`, `The answer was <b>${L[ci]}: ${esc(q.correct)}</b>`, learnBtn(q.q, q.correct, q.why)]);
+      return;
+    }
+    if (lvl === 14) break;
+    await say(HOST, lvl === 4 ? "Correct! You've reached the first safe level. $1,000 is yours no matter what!" : lvl === 9 ? "Correct! $32,000 is safe!" : `Correct! ${money(LADDER[lvl])}!`, t, { nowait: true });
+    await waitFor(t, r => { $("nextBtn").onclick = r; });
+  }
+  fx.fanfare();
+  endCard(t, "💰 PRETEND MILLIONAIRE! 💰", ["You answered all 15 questions!", "You won <b>$1,000,000</b> in pretend money!"]);
+  await say(HOST, "You did it! All fifteen questions! You're a pretend millionaire!", t);
+};
+
+// ---------- start on the channel guide (quiet until the player picks something) ----------
+renderGuide();
+
+</script>
+</body>
+</html>
