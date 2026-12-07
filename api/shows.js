@@ -127,17 +127,25 @@ Also a hint: one true fact the real challenger would know that a faker probably 
     }),
     check: j => j.person && j.person.name && j.person.claim && Array.isArray(j.person.facts) && j.person.facts.length >= 5 && Array.isArray(j.panel) && j.panel.length >= 3
   },
-  price: {
-    max: 3500,
-    ask: (a, b) => `Write a "Closest Without Going Over" episode for ${a}. ERA: ${b.eraText}.
-List 16 everyday items a household would buy (groceries, gadgets, toys, clothes, appliances, furniture, a vacation package, a car), all generic, NO brand names. For each: a short name, a one-line fun description, and a realistic typical U.S. retail price in ${b.eraText} (whole dollars for items over $20, cents allowed under $20). Spread prices from under $5 to over $10,000. Also a hint (a price clue like "less than a tank of gas" without the number).
-Also a SHOWCASE: a themed title ("A Trip to the Mountains") with 3 bigger items and their ${b.eraText} prices.
-Prices are approximate but must be realistic for that era.`,
-    schema: OBJ({
-      items: ARR(OBJ({ name: STR, desc: STR, price: { type: "number" }, hint: STR })),
-      showcase: OBJ({ title: STR, items: ARR(OBJ({ name: STR, price: { type: "number" } })) })
-    }),
-    check: j => Array.isArray(j.items) && j.items.length >= 12 && j.items.every(i => i.name && i.price > 0) && j.showcase && Array.isArray(j.showcase.items) && j.showcase.items.length >= 3
+  conc: {
+    max: 2500,
+    ask: (a) => `Write 3 picture-rebus puzzles for a memory-match game (like the classic TV puzzle board) for ${a}.
+A rebus spells a common word or short phrase by "sounding out" pictures: 🌞 + 🌻 = SUNFLOWER, ⭐ + 🐟 = STARFISH, 🔥 + 🪵 = FIREWOOD, 🐝 + 🐝 + 🐝 = BUSY BEES.
+Rules: the answer is 1 to 3 everyday words. Build it from pieces: "pic" (one or two standard emoji), "plus", "minus", and only when there is no picture, "letters" (1 to 4 capital letters). At least three-quarters of the non-plus/minus pieces must be pics. Use 2 to 7 pieces. The pictures must clearly sound out the answer to someone who knows the trick; no obscure emoji.
+Also give: a category (Thing, Phrase, Food, Animal, Place, Nature, Around the House, Science), 1-3 aliases (other accepted answers), a hint (a nudge, not the answer), and "reading": how it sounds out (e.g. "sun + flower").
+Pick answers that are good to learn about (nature, science, inventions, animals, everyday things, well-known sayings).`,
+    schema: OBJ({ puzzles: ARR(OBJ({ category: STR, answer: STR, aliases: ARR(STR), hint: STR, reading: STR, pieces: ARR(OBJ({ kind: { type: "string", enum: ["pic", "letters", "plus", "minus"] }, value: STR }, ["kind"])) })) }),
+    check: j => {
+      if (!Array.isArray(j.puzzles)) return false;
+      j.puzzles = j.puzzles.filter(p => {
+        if (!p || !p.answer || !Array.isArray(p.pieces)) return false;
+        p.answer = String(p.answer).replace(/[^A-Za-z '&-]/g, "").trim();
+        p.pieces = p.pieces.filter(x => x && ["pic", "letters", "plus", "minus"].includes(x.kind)).slice(0, 8).map(x => ({ kind: x.kind, value: x.kind === "letters" ? String(x.value || "").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 4) : x.kind === "pic" ? String(x.value || "").slice(0, 12) : "" })).filter(x => x.kind !== "letters" || x.value).filter(x => x.kind !== "pic" || x.value);
+        const main = p.pieces.filter(x => x.kind === "pic" || x.kind === "letters");
+        return p.answer.length >= 3 && main.length >= 2 && main.filter(x => x.kind === "pic").length / main.length >= 0.6;
+      });
+      return j.puzzles.length >= 2;
+    }
   },
   ladder: {
     max: 4500,
@@ -161,7 +169,7 @@ Each has 4 short options with exactly one right answer, the right option copied 
     }
   }
 };
-const ERAS = { "1975": "1975", "1990": "1990", "today": "today (current prices)" };
+const ERAS = { "today": "today" };
 
 // ---------- helpers ----------
 async function anthropic(body) {
