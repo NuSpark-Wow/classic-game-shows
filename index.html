@@ -187,7 +187,7 @@
       if (b.getAttribute("data-act") === "clear") clearField(f); else eraseWord(f);
     });
     anchor.parentNode.insertBefore(bar, anchor.nextSibling);
-    if (anchor.parentElement && rowBox(anchor.parentElement)) bar.classList.add("lw-eb-full");
+    if (anchor.parentElement && rowBox(anchor.parentElement)) { bar.classList.add("lw-eb-full"); if (/flex/.test(getComputedStyle(anchor.parentElement).display)) anchor.parentElement.style.flexWrap = "wrap"; }
     bar._anchor = anchor;
     bars.push(bar);
     return bar;
@@ -433,7 +433,7 @@ button{font-family:inherit;cursor:pointer}
 .q{font-size:clamp(18px,2.6vw,23px);line-height:1.4;text-align:center;font-weight:700}
 .ans{display:flex;flex-direction:column;gap:6px;align-items:stretch;max-width:620px;margin:0 auto;width:100%}
 .ans label{font-weight:800;font-size:14px;color:#cfd8ef}
-.ans .line{display:flex;gap:8px}
+.ans .line{display:flex;flex-wrap:wrap;gap:8px}
 .ans input{flex:1;min-width:0;font:700 18px "Nunito",sans-serif;padding:12px 14px;border-radius:12px;border:2px solid var(--gc);background:#fffdf6;color:var(--ink)}
 .ans .mic{flex:0 0 auto;border:0;border-radius:12px;background:var(--navy3);color:#fff;font-size:20px;padding:0 14px}
 .ans .mic.live{background:var(--orange);animation:pulse 1s infinite}
@@ -586,10 +586,11 @@ canvas.wheel{display:block;margin:0 auto;max-width:100%}
 }
 /* Match & Reveal */
 .cboard{position:relative;border-radius:14px;overflow:hidden;background:#fff6dc;border:4px solid #c8902a;aspect-ratio:5/3;min-height:240px}
-.rebus{position:absolute;inset:0;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:2px 10px;padding:14px;color:#3a2200}
-.rpic{font-size:clamp(48px,13vw,150px);line-height:1}
-.rlt{font-family:"Righteous",cursive;font-size:clamp(34px,9vw,104px);color:#b3261e;letter-spacing:2px}
-.rop{font-family:"Righteous",cursive;font-size:clamp(30px,7vw,80px);color:#3a2200}
+.cboard{container-type:size}
+.rebus{position:absolute;inset:0;display:flex;flex-wrap:nowrap;align-items:center;justify-content:space-evenly;gap:0 1cqw;padding:2cqh 2cqw;color:#3a2200}
+.rpic{font-size:min(70cqh,calc(88cqw / var(--w,3)));line-height:1}
+.rlt{font-family:"Righteous",cursive;font-size:min(52cqh,calc(88cqw / var(--w,3) / max(1,var(--l,1) * .55)));color:#b3261e;letter-spacing:2px;line-height:1}
+.rop{font-family:"Righteous",cursive;font-size:min(36cqh,calc(50cqw / var(--w,3)));color:#3a2200;line-height:1}
 .ctiles{position:absolute;inset:0;display:grid;grid-template-columns:repeat(5,1fr);grid-template-rows:repeat(4,1fr);gap:3px;padding:3px}
 .ct{border:0;border-radius:6px;background:linear-gradient(170deg,#3d5bd9,#1d2f8f);color:#ffd166;font-family:"Righteous",cursive;font-size:clamp(16px,3.4vw,30px);display:flex;align-items:center;justify-content:center;flex-direction:column;line-height:1.05;padding:2px;box-shadow:inset 0 0 0 2px rgba(255,255,255,.25)}
 .ct.up{background:#fffaf0;color:#1d2f8f;font-size:clamp(16px,3vw,28px)}
@@ -598,6 +599,13 @@ canvas.wheel{display:block;margin:0 auto;max-width:100%}
 .ct.off{background:transparent;box-shadow:none;pointer-events:none}
 .racks{display:flex;flex-direction:column;gap:4px;font-size:14px;background:rgba(0,0,0,.3);border-radius:12px;padding:8px 12px}
 .racks span{font-size:20px;margin-right:2px}
+
+.jb .h.swapme{cursor:pointer;outline:3px dashed #ffd166;outline-offset:-3px;animation:pulse 1.2s infinite}
+.jb .h.noswap{opacity:.4}
+.claimpin{background:rgba(0,0,0,.28);border:1px solid rgba(255,255,255,.18);border-radius:12px;padding:6px 12px;margin:4px 0;font-size:14px;line-height:1.45}
+.claimpin summary{cursor:pointer;font-weight:800;color:var(--gc)}
+.claimpin p{margin:6px 0 2px}
+.orderrow .chip{opacity:.65}.orderrow .chip.on{opacity:1;outline:2px solid var(--gc)}
 
 </style>
 </head>
@@ -688,7 +696,7 @@ const G = [
   { id: "feud", ch: 8, name: "What Most People Said", emoji: "📋", color: "#e63946", tag: "Guess the most popular answers",
     rules: "We asked, well, we estimated, what 100 people would say. Guess the answers on the board. Three strikes and the other family can steal. Win the game and play the Quick Round for the big prize!" },
   { id: "truth", ch: 9, name: "Who's the Real One?", emoji: "🕵️", color: "#06d6a0", tag: "Three people, one true story. Spot the real one!",
-    rules: "Three challengers all claim to be the same real person from history. Only one is telling the truth. Listen to the panel, ask your own questions, then vote for the real one!" },
+    rules: "Three challengers all claim to be the same real person from history. Only one is telling the truth. You sit on a panel of 4 with three stars. A draw sets the order, and everyone asks 2 questions over two rounds. The impostors can bluff, the real one can't. Then all 4 vote. Will the real one please step forward?" },
   { id: "conc", ch: 10, name: "Match & Reveal", emoji: "🧩", color: "#ffd166", tag: "Match the prizes, reveal the picture puzzle",
     rules: "Behind these 20 numbers are matching prizes. Pick two numbers. Make a match and you win the prize, and part of the hidden picture puzzle is revealed. Watch for Take, which steals a prize, Forfeit, which gives one up, and Wild Cards, which match anything. Solve the picture puzzle to keep your prizes!" },
   { id: "ladder", ch: 11, name: "The Money Ladder", emoji: "💰", color: "#b388ff", tag: "15 questions to a pretend million",
@@ -1516,8 +1524,9 @@ PLAY.board = async (t, gi) => {
   const cats = d.categories.slice(0, 6), vals = [200, 400, 600, 800, 1000];
   const used = cats.map(() => [0, 0, 0, 0, 0]);
   const dd = { c: ri(0, 5), r: ri(2, 4) };
-  let control = 0, count = 0;
+  let control = 0, count = 0, swapLeft = 1;
   const left = () => used.flat().filter(x => !x).length;
+  const fresh = ci => used[ci].every(u => !u);
   const draw = () => paint(`${sb(P, control)}<div class="jb">${cats.map(c => `<div class="h">${esc(c.title)}</div>`).join("")}${vals.map((v, r) => cats.map((c, ci) => `<button type="button" data-c="${ci}" data-r="${r}" ${used[ci][r] ? "disabled" : ""}>$${v}</button>`).join("")).join("")}</div><div id="ansArea"></div>`);
   draw();
   await say(HOST, `Here are today's categories: ${cats.map(c => c.title).join(", ")}. ${practice() ? "Every clue is yours!" : "You pick first!"}`, t);
@@ -1525,8 +1534,31 @@ PLAY.board = async (t, gi) => {
     draw();
     let ci, r;
     if (P[control].me) {
-      $("ansArea").innerHTML = `<div class="sub">Your pick! Tap a dollar amount.</div>${count >= 12 ? '<div class="row"><button class="go ghost sm" id="skipF" type="button">Skip to the Final Question ⏭</button></div>' : ""}`;
-      const pickd = await waitFor(t, res => { view().querySelectorAll(".jb button[data-c]").forEach(b => b.onclick = () => res([+b.dataset.c, +b.dataset.r])); if ($("skipF")) $("skipF").onclick = () => res(null); });
+      const canSwap = swapLeft > 0 && cats.some((c, i) => fresh(i));
+      $("ansArea").innerHTML = `<div class="sub">Your pick! Tap a dollar amount.</div><div class="row">${canSwap ? '<button class="go ghost sm" id="swapC" type="button">🔄 Change a Category (1 left)</button>' : ""}${count >= 12 ? '<button class="go ghost sm" id="skipF" type="button">Skip to the Final Question ⏭</button>' : ""}</div>`;
+      const pickd = await waitFor(t, res => { view().querySelectorAll(".jb button[data-c]").forEach(b => b.onclick = () => res([+b.dataset.c, +b.dataset.r])); if ($("skipF")) $("skipF").onclick = () => res(null); if ($("swapC")) $("swapC").onclick = () => res({ swap: true }); });
+      if (pickd && pickd.swap) {
+        // pick a category nobody has played yet, then swap in a fresh one
+        const heads = [...view().querySelectorAll(".jb .h")];
+        heads.forEach((h, i) => { if (fresh(i)) { h.classList.add("swapme"); h.setAttribute("role", "button"); h.tabIndex = 0; } else h.classList.add("noswap"); });
+        $("ansArea").innerHTML = `<div class="sub">Tap the category you want to change.</div><div class="row"><button class="go ghost sm" id="swapX" type="button">Never mind</button></div>`;
+        const which = await waitFor(t, res => { heads.forEach((h, i) => { if (fresh(i)) h.onclick = () => res(i); }); $("swapX").onclick = () => res(-1); });
+        if (which < 0) continue;
+        const oldT = cats[which].title;
+        $("ansArea").innerHTML = `<div class="sub">Swapping out “${esc(oldT)}”… ⏳</div>`;
+        try {
+          const nd = await api("swapcat", { titles: cats.map(c => c.title), avoid: (S.avoid.board || []).slice(-50) }, 60000); check(t);
+          cats[which] = nd.category; swapLeft = 0;
+          remember("board", [nd.category.title]);
+          fx.reveal();
+          draw();
+          await say(HOST, `Out with ${oldT}, in with ${nd.category.title}!`, t);
+        } catch (e) {
+          if (e === STOP) throw e;
+          await say(HOST, "The new category didn't come through. Let's keep playing with this board.", t, { min: 900 });
+        }
+        continue;
+      }
       if (!pickd) break;
       [ci, r] = pickd;
     } else {
@@ -1711,18 +1743,20 @@ PLAY.feud = async (t, gi) => {
   const fam = cast(gi, ["Aunt Bea Appleby", "Gus Appleby"], ["👵", "👴"]);
   fam.forEach(f => f.rival = true);
   const mate = cast(gi, ["Cousin Kit"], ["🧢"])[0]; mate.vk = "p" + ((gi * 5 + 9) % 17);
-  const d = await loadRound(t, "feud");
+  // like the real show, the number of answers changes each round: more early, fewer (and tougher) on double points
+  const counts = [ri(7, 8), ri(5, 6), ri(4, 5)];
+  const d = await loadRound(t, "feud", { counts });
   remember("feud", d.questions.map(q => q.q).concat(d.fast.map(q => q.q)));
   const P0 = [{ name: "Your Family", emoji: "⭐", me: true, score: 0 }, { name: "The Applebys", emoji: "🍎", score: 0 }];
   const P = P0; const SBP = () => practice() ? [P[0]] : P;
   const mult = [1, 1, 2];
   for (let r = 0; r < 3; r++) {
-    const q = d.questions[r], A = q.answers.slice(0, 6).sort((a, b) => b.points - a.points);
+    const q = d.questions[r], A = q.answers.slice(0, counts[r] || 8).sort((a, b) => b.points - a.points);
     const shown = A.map(() => false);
     let strikes = 0, bank = 0, control = -1;
     const draw = (msg) => paint(`${sb(SBP(), control)}<div class="row"><span class="chip">Round ${r + 1} of 3${mult[r] > 1 ? " · DOUBLE POINTS" : ""}</span><span class="chip">Bank: ${bank * mult[r]}</span></div>
       <div class="panel q">${esc(q.q)}</div><div class="note">Our best guess at what 100 people would say</div>
-      <div class="fb">${A.map((a, i) => shown[i] ? `<div><span>${esc(a.text)}</span><span class="pt">${a.points}</span></div>` : `<div class="hid">${i + 1}</div>`).join("")}</div>
+      <div class="fb" style="grid-template-rows:repeat(${Math.ceil(A.length / 2)},auto);grid-auto-flow:column">${A.map((a, i) => shown[i] ? `<div><span>${esc(a.text)}</span><span class="pt">${a.points}</span></div>` : `<div class="hid">${i + 1}</div>`).join("")}</div>
       <div class="strikes">${"✖".repeat(strikes)}</div>${msg ? `<div class="sub">${msg}</div>` : ""}<div id="ansArea"></div>`);
     const show = i => { if (!shown[i]) { shown[i] = true; bank += A[i].points; fx.ding(); } };
     draw(practice() ? "" : "Face-off!");
@@ -1822,60 +1856,81 @@ PLAY.feud = async (t, gi) => {
 };
 
 // ===================== CH 9 · Who's the Real One? =====================
+// Like the classic show: a panel of 4 (you + 3 made-up stars). A draw sets the order, everyone asks 2 questions
+// in two rounds, then all 4 vote. The code (not the AI) decides which challenger is real.
 PLAY.truth = async (t, gi) => {
   const ch = cast(gi, ["Challenger #1", "Challenger #2", "Challenger #3"], ["1️⃣", "2️⃣", "3️⃣"]);
-  const panel = cast(gi, ["Dottie Flash", "Professor Pemberton"], ["💃", "🧐"]);
-  panel[0].vk = "p" + ((gi * 5 + 10) % 17); panel[1].vk = "p" + ((gi * 5 + 13) % 17);
+  const stars = cast(gi, ["Dottie Flash", "Professor Pemberton", "Rex Rocket"], ["💃", "🧐", "🚀"]);
+  stars.forEach((p, i) => p.vk = "p" + ((gi * 5 + 10 + i * 3) % 17));
+  const me = { name: "You", emoji: "⭐", me: true };
+  const order = shuffle([me].concat(stars));                 // the draw: who asks first
+  const starTurns = [0, 1].flatMap(() => order.filter(p => !p.me).map(p => p.name));
   const real = ri(1, 3);
-  const d = await loadRound(t, "truth", { real });
+  const d = await loadRound(t, "truth", { real, order: starTurns });
   const R = d.real || real, who = d.person;
   remember("truth", [who.name]);
   const history = [];
-  const draw = (sel) => paint(`<div class="title">Who's the Real One?</div>
-    <div class="grid6" style="grid-template-columns:repeat(3,1fr)">${ch.map((c, i) => `<div class="card" style="${sel === i + 1 ? "border-color:var(--gc)" : ""}"><span class="e" style="font-size:34px">🕴️</span><span class="a">#${i + 1}</span><span class="nm">"I'm ${esc(who.name)}"</span></div>`).join("")}</div><div id="ansArea"></div>`);
+  const qs = (d.panel || []).slice();
+  const claimBox = `<details class="claimpin" open><summary>📜 The claim (tap to hide)</summary><p>${esc(who.claim)}</p></details>`;
+  const orderChip = (cur) => `<div class="row orderrow">${order.map((p, i) => `<span class="chip ${cur === p ? "on" : ""}">${i + 1}. ${p.emoji} ${esc(p.name)}</span>`).join("")}</div>`;
+  const draw = (sel, cur, rd) => paint(`<div class="title">Who's the Real One?</div>
+    <div class="grid6" style="grid-template-columns:repeat(3,1fr)">${ch.map((c, i) => `<div class="card" style="${sel === i + 1 ? "border-color:var(--gc)" : ""}"><span class="e" style="font-size:34px">🕴️</span><span class="a">#${i + 1}</span><span class="nm">"I'm ${esc(who.name)}"</span></div>`).join("")}</div>
+    ${cur !== undefined ? `<div class="row"><span class="chip">Round ${rd} of 2</span></div>${orderChip(cur)}${claimBox}` : ""}<div id="ansArea"></div>`);
   draw();
   await say(HOST, `Each of our three challengers claims to be ${who.name}. Only one is telling the truth. Challengers, what's your name?`, t);
   for (let i = 0; i < 3; i++) await say(ch[i], `My name is ${who.name}.`, t, { min: 700 });
   $("ansArea").innerHTML = `<div class="panel"><div class="sub" style="text-align:left">📜 The claim</div><p style="font-size:17px;line-height:1.5;margin:6px 0 0">${esc(who.claim)}</p></div>`;
   await say(HOST, who.claim, t);
-  for (const pq of d.panel.slice(0, 4)) {
-    const asker = /pember/i.test(pq.asker) ? panel[1] : panel[0];
-    const to = [1, 2, 3].includes(+pq.to) ? +pq.to : 1;
-    draw(to);
-    $("ansArea").innerHTML = `<div class="panel"><div class="sub" style="text-align:left">${asker.emoji} ${esc(asker.name)} asks #${to}:</div><p style="font-size:17px;margin:4px 0 8px">${esc(pq.q)}</p><div class="sub" style="text-align:left">#${to} answers:</div><p style="font-size:17px;margin:4px 0 0">${esc(pq.a)}</p></div>`;
-    history.push({ to, q: pq.q, a: pq.a });
-    await say(asker, `Number ${to}: ${pq.q}`, t);
-    await say(ch[to - 1], pq.a, t);
-  }
-  const maxQ = 4;
-  await say(HOST, `Now it's your turn. You can ask up to ${maxQ} questions. Pick a challenger and ask away!`, t);
-  let asked = 0, target = 1;
-  while (asked < maxQ) {
-    draw(target);
-    $("ansArea").innerHTML = `<div class="row"><span class="chip">Question ${asked + 1} of ${maxQ}</span></div><div class="row" id="pickC">${[1, 2, 3].map(n => `<button class="go ${n === target ? "" : "ghost"} sm" type="button" data-n="${n}">Ask #${n}</button>`).join("")}</div><div id="qbox"></div><div class="row"><button class="go ghost sm" id="voteNow" type="button">I'm ready to vote 🗳️</button></div><div id="replyBox"></div>`;
-    $("pickC").querySelectorAll("button").forEach(b => b.onclick = () => { target = +b.dataset.n; $("pickC").querySelectorAll("button").forEach(x => x.classList.toggle("ghost", x !== b)); });
-    const voteNow = waitFor(t, r => { $("voteNow").onclick = () => r({ vote: true }); });
-    const a = await Promise.race([getAnswer(t, { into: $("qbox"), label: "Your question for the challenger:", example: "Like: Where did you grow up? or What was the hardest part?", hint: who.hint, btn: "Ask" }), voteNow]);
-    if (a.vote) break;
-    const to = target;
-    $("replyBox").innerHTML = `<div class="sub">#${to} is thinking… ⏳</div>`;
-    let reply;
-    try { reply = (await api("ask", { person: who.name, claim: who.claim, facts: who.facts, real: R, to, question: a.text, history }, 30000)).reply; check(t); }
-    catch (e) { if (e === STOP) throw e; reply = "Hmm, could you ask me that another way?"; }
-    history.push({ to, q: a.text, a: reply });
-    asked++;
-    $("ansArea").innerHTML = `<div class="panel"><div class="sub" style="text-align:left">You asked #${to}:</div><p style="font-size:17px;margin:4px 0 8px">${esc(a.text)}</p><div class="sub" style="text-align:left">#${to} answers:</div><p style="font-size:17px;margin:4px 0 0">${esc(reply)}</p></div><div class="row"><button class="go" id="nextBtn" type="button">${asked < maxQ ? "Ask Another ▶" : "Time to Vote ▶"}</button></div>`;
-    await say(ch[to - 1], reply, t, { nowait: true });
-    await waitFor(t, r => { $("nextBtn").onclick = r; });
-    stopVoice();
+  // the draw
+  draw(0, null, 1);
+  $("ansArea").innerHTML = `<div class="sub">🎲 We drew names to see who asks first…</div>`;
+  fx.reveal();
+  await say(HOST, `We drew names for the order. ${order.map((p, i) => `${i + 1}: ${p.me ? "you" : p.name}`).join(", ")}. Everyone gets two questions, one each round.`, t);
+  let early = false;
+  for (let rd = 1; rd <= 2 && !early; rd++) {
+    for (const p of order) {
+      if (early) break;
+      if (!p.me) {
+        const i = qs.findIndex(q => (q.asker || "").toLowerCase().includes(p.name.split(" ")[p.name.startsWith("Professor") ? 1 : 0].toLowerCase()));
+        const pq = i >= 0 ? qs.splice(i, 1)[0] : qs.shift();
+        if (!pq) continue;
+        const to = [1, 2, 3].includes(+pq.to) ? +pq.to : ri(1, 3);
+        draw(to, p, rd);
+        $("ansArea").innerHTML = `<div class="panel"><div class="sub" style="text-align:left">${p.emoji} ${esc(p.name)} asks #${to}:</div><p style="font-size:17px;margin:4px 0 8px">${esc(pq.q)}</p><div class="sub" style="text-align:left">#${to} answers:</div><p style="font-size:17px;margin:4px 0 0">${esc(pq.a)}</p></div>`;
+        history.push({ to, q: pq.q, a: pq.a });
+        await say(p, `Number ${to}: ${pq.q}`, t);
+        await say(ch[to - 1], pq.a, t);
+        continue;
+      }
+      // your turn
+      let target = 1;
+      draw(target, p, rd);
+      await say(HOST, `Your turn! Question ${rd} of 2. Pick a challenger and ask away.`, t, { nowait: true });
+      $("ansArea").innerHTML = `<div class="row" id="pickC">${[1, 2, 3].map(n => `<button class="go ${n === target ? "" : "ghost"} sm" type="button" data-n="${n}">Ask #${n}</button>`).join("")}</div><div id="qbox"></div><div class="row"><button class="go ghost sm" id="voteNow" type="button">I'm ready to vote 🗳️</button></div><div id="replyBox"></div>`;
+      $("pickC").querySelectorAll("button").forEach(b => b.onclick = () => { target = +b.dataset.n; $("pickC").querySelectorAll("button").forEach(x => x.classList.toggle("ghost", x !== b)); });
+      const voteNow = waitFor(t, r => { $("voteNow").onclick = () => r({ vote: true }); });
+      const a = await Promise.race([getAnswer(t, { into: $("qbox"), label: "Your question for the challenger:", example: "Like: Where did you grow up? or What was the hardest part?", hint: who.hint, btn: "Ask" }), voteNow]);
+      if (a.vote) { early = true; break; }
+      const to = target;
+      $("replyBox").innerHTML = `<div class="sub">#${to} is thinking… ⏳</div>`;
+      let reply;
+      try { reply = (await api("ask", { person: who.name, claim: who.claim, facts: who.facts, real: R, to, question: a.text, history }, 30000)).reply; check(t); }
+      catch (e) { if (e === STOP) throw e; reply = "Hmm, could you ask me that another way?"; }
+      history.push({ to, q: a.text, a: reply });
+      draw(to, p, rd);
+      $("ansArea").innerHTML = `<div class="panel"><div class="sub" style="text-align:left">You asked #${to}:</div><p style="font-size:17px;margin:4px 0 8px">${esc(a.text)}</p><div class="sub" style="text-align:left">#${to} answers:</div><p style="font-size:17px;margin:4px 0 0">${esc(reply)}</p></div><div class="row"><button class="go" id="nextBtn" type="button">Continue ▶</button></div>`;
+      await say(ch[to - 1], reply, t, { nowait: true });
+      await waitFor(t, r => { $("nextBtn").onclick = r; });
+      stopVoice();
+    }
   }
   draw();
   await say(HOST, "Time to vote! Which challenger is the real " + who.name + "?", t, { nowait: true });
   const vote = await choose(t, $("ansArea"), [1, 2, 3].map(n => ({ label: `🗳️ #${n}`, v: n })));
-  const pv = panel.map(() => Math.random() < 0.45 ? R : pickOne([1, 2, 3].filter(n => n !== R)));
-  $("ansArea").innerHTML = `<div class="panel" style="text-align:center"><div class="sub">Votes</div><div class="big">You: #${vote} · ${panel.map((p, i) => `${p.emoji} #${pv[i]}`).join(" · ")}</div></div>`;
-  await say(panel[0], `I'm voting for number ${pv[0]}!`, t, { min: 700 });
-  await say(panel[1], `I believe it is number ${pv[1]}.`, t, { min: 700 });
+  const pv = stars.map(() => Math.random() < 0.45 ? R : pickOne([1, 2, 3].filter(n => n !== R)));
+  $("ansArea").innerHTML = `<div class="panel" style="text-align:center"><div class="sub">Votes</div><div class="big">⭐ You: #${vote} · ${stars.map((p, i) => `${p.emoji} #${pv[i]}`).join(" · ")}</div></div>`;
+  const lines = [n => `I'm voting for number ${n}!`, n => `I believe it is number ${n}.`, n => `Gotta go with number ${n}!`];
+  for (let i = 0; i < stars.length; i++) await say(stars[i], lines[i](pv[i]), t, { min: 700 });
   await say(HOST, `The moment of truth. Will the real ${who.name} please step forward…`, t);
   await wait(900, t);
   draw(R);
@@ -1883,7 +1938,7 @@ PLAY.truth = async (t, gi) => {
   right ? fx.fanfare() : fx.sad();
   await say(ch[R - 1], `I'm the real ${who.name}!`, t);
   const fooled = [vote !== R].concat(pv.map(v => v !== R)).filter(Boolean).length;
-  endCard(t, right ? "🕵️ You found the real one!" : "You were fooled!", [`The real ${esc(who.name)} was <b>Challenger #${R}</b>.`, right ? "Great detective work!" : `You voted for #${vote}, an impostor.`, `The impostors fooled ${fooled} of 3 voters.`, `<span style="font-size:15px">${esc(who.facts.slice(0, 2).join(" "))}</span>`, learnBtn(who.name, who.name, "Real person from a game where three challengers claimed to be them. Claim: " + who.claim, "Learn More: " + who.name)],
+  endCard(t, right ? "🕵️ You found the real one!" : "You were fooled!", [`The real ${esc(who.name)} was <b>Challenger #${R}</b>.`, right ? "Great detective work!" : `You voted for #${vote}, an impostor.`, `The impostors fooled ${fooled} of 4 voters.`, `<span style="font-size:15px">${esc(who.facts.slice(0, 2).join(" "))}</span>`, learnBtn(who.name, who.name, "Real person from a game where three challengers claimed to be them. Claim: " + who.claim, "Learn More: " + who.name)],
     () => startGame(S.ch));
   $("againBtn").textContent = "▶ Next Mystery Person";
 };
@@ -1993,7 +2048,8 @@ PLAY.ladder = async (t, gi) => {
 // ===================== CH 10 · Match & Reveal (Concentration-style) =====================
 const PRIZES = [["🚲", "A shiny new bike", 300], ["🎸", "An electric guitar", 450], ["⛺", "A camping trip", 800], ["🎮", "A game console", 400], ["🛶", "A canoe", 650], ["🎨", "An art studio kit", 150], ["🏖️", "A beach vacation", 2500], ["📚", "A year of books", 200], ["🛼", "Roller skates", 90], ["🎟️", "Amusement park passes", 350], ["🔭", "A telescope", 500], ["🧳", "A weekend getaway", 1200], ["🍕", "Pizza for a year", 600], ["🏀", "A basketball hoop", 250], ["🎹", "A keyboard piano", 350], ["🛴", "A scooter", 180]];
 function rebusHtml(pz) {
-  return pz.pieces.map(x => x.kind === "plus" ? '<span class="rop">+</span>' : x.kind === "minus" ? '<span class="rop">−</span>' : x.kind === "letters" ? `<span class="rlt">${esc(x.value)}</span>` : `<span class="rpic">${esc(x.value)}</span>`).join("");
+  const w = pz.pieces.reduce((a, x) => a + (x.kind === "plus" || x.kind === "minus" ? 0.5 : 1), 0);
+  return `<span style="display:contents;--w:${Math.max(1.5, w)}">` + pz.pieces.map(x => x.kind === "plus" ? '<span class="rop">+</span>' : x.kind === "minus" ? '<span class="rop">−</span>' : x.kind === "letters" ? `<span class="rlt">${esc(x.value)}</span>` : `<span class="rpic">${esc(x.value)}</span>`).join("").replace(/class="rlt">([^<]*)</g, (m, v) => `class="rlt" style="--l:${Math.max(1, v.length)}">${v}<`) + "</span>";
 }
 PLAY.conc = async (t, gi) => {
   const opp = cast(gi, ["Gigi Gadget"], ["🤓"])[0];
