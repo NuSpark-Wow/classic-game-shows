@@ -1,6 +1,9 @@
 // Classic Game Shows voices — ElevenLabs text-to-speech (same voices as Paul's other Learn...Wow! tools)
 // Env: ELEVENLABS_API_KEY (required for real voices; without it the page uses the browser voice, or text only)
-// Optional swaps in Vercel: VOICE_HOST (Mr. Paul, the host), VOICE_P0 ... VOICE_P17 (the rotating cast), ELEVENLABS_MODEL
+// Mr. Paul the host rotates 3 big, deep announcer voices (a different one per channel).
+// Optional swaps in Vercel: VOICE_HOST_1, VOICE_HOST_2, VOICE_HOST_3 (swap one host voice),
+//   VOICE_HOST (one voice for every channel, e.g. Paul's own cloned voice), VOICE_P0 ... VOICE_P17 (the cast), ELEVENLABS_MODEL
+// If a host voice isn't available on the ElevenLabs account, Mr. Paul falls back to David automatically.
 // Each game uses its own set of cast voices, so every show sounds different. Only the show's own lines are sent here.
 
 const env = k => process.env[k];
@@ -24,11 +27,17 @@ const POOL = [
   "VUGQSU6BSEjkbudnJbOj", // Emily - confident
   "nPczCjzI2devNBz1zQrb"  // (spare slot, swap with VOICE_P17)
 ];
-const VOICES = { host: env("VOICE_HOST") || "x8EpqJ1pKzP4vo35tTCm" }; // David - clear, friendly (Mr. Paul)
+const BACKUP_HOST = "x8EpqJ1pKzP4vo35tTCm"; // David - clear, friendly (backup host)
+const VOICES = {
+  host: env("VOICE_HOST") || BACKUP_HOST,
+  host0: env("VOICE_HOST") || env("VOICE_HOST_1") || "6dcFFb31LVaCdYevmTAx", // Jerry B. - deep, commanding "voice of God" announcer
+  host1: env("VOICE_HOST") || env("VOICE_HOST_2") || "34lPwSZ54D8fWbX1aHzk", // Guy - upbeat TV announcer
+  host2: env("VOICE_HOST") || env("VOICE_HOST_3") || "VOJyehUzZPmLbl8DHdih"  // Phil - rich baritone radio host
+};
 POOL.forEach((id, i) => { VOICES["p" + i] = env("VOICE_P" + i) || id; });
 // Delivery: the host is warm and steady; contestants and stars are a bit more lively.
 const STYLE = {
-  host: { stability: 0.5, style: 0.35, speed: 1.02 },
+  host: { stability: 0.4, style: 0.55, speed: 1.03 },
   cast: { stability: 0.38, style: 0.55, speed: 1.05 }
 };
 const cache = new Map();
@@ -54,14 +63,13 @@ module.exports = async (req, res) => {
   if (!key) return res.status(501).json({ error: "voice_off" });
   const b = req.body || {};
   const voice = VOICES[b.voice] ? b.voice : "host";
-  const persona = voice === "host" ? "host" : "cast";
+  const persona = /^host/.test(voice) ? "host" : "cast";
   const text = String(b.text || "").trim().slice(0, 1200);
   if (!text) return res.status(400).json({ error: "empty" });
   const st = STYLE[persona];
   const ck = voice + "|" + persona + "|" + text;
   if (cache.has(ck)) return res.json(cache.get(ck));
-  try {
-    const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${VOICES[voice]}?output_format=mp3_44100_64`, {
+  const tts = id => fetch(`https://api.elevenlabs.io/v1/text-to-speech/${id}?output_format=mp3_44100_64`, {
       method: "POST",
       headers: { "xi-api-key": key, "content-type": "application/json" },
       body: JSON.stringify({
@@ -70,6 +78,9 @@ module.exports = async (req, res) => {
         voice_settings: { stability: st.stability, similarity_boost: 0.8, style: st.style, speed: st.speed, use_speaker_boost: true }
       })
     });
+  try {
+    let r = await tts(VOICES[voice]);
+    if (!r.ok && /^host/.test(voice) && VOICES[voice] !== BACKUP_HOST) r = await tts(BACKUP_HOST); // host voice missing -> David
     if (!r.ok) return res.status(502).json({ error: "voice_failed" });
     const buf = Buffer.from(await r.arrayBuffer());
     const out = { audio: buf.toString("base64") };
